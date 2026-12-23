@@ -1,0 +1,16 @@
+build/
+DerivedData/
+*.xcuserstate
+*.xccheckout
+*.moved-aside
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.hmap
+*.xcuserdatad/
+*.xcscmblueprint
+*.playbackfiles
+*.ideactivitylogs
+.build/
+.swiftpm/
+.DS_Store
