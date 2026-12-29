@@ -1,92 +1,75 @@
 //
-//  Untitled.swift
+//  ResourceMatrixView.swift
 //  M6ra1Project
 //
-//  Created by M6RA1 on 22/12/2026.
-//
+
 import SwiftUI
 
-struct ResourceAllocationRow: Identifiable, Hashable {
-    let id: UUID
-    let resourceName: String
-    let role: String
-    let capacityPercent: Double
-    /// Charge en pourcentage par période (ex. jour ou semaine)
-    let loadsByPeriod: [Double]
-
-    var peakLoad: Double {
-        loadsByPeriod.max() ?? 0
-    }
-
-    var isOverloaded: Bool {
-        peakLoad > capacityPercent
-    }
-}
-
 struct ResourceMatrixView: View {
-    let periodLabels: [String]
     let rows: [ResourceAllocationRow]
-    var onSelectResource: ((UUID) -> Void)?
+    let periodLabels: [String]
+    var onSelectResource: ((UUID) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var onlyOverloaded: Bool = false
     @State private var selectedRowID: UUID?
+    @State private var searchText: String = ""
+    @State private var onlyOverloaded: Bool = false
 
-    private var visibleRows: [ResourceAllocationRow] {
-        onlyOverloaded ? rows.filter(\.isOverloaded) : rows
+    private var filteredRows: [ResourceAllocationRow] {
+        rows.filter { row in
+            let matchesSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || row.resourceName.localizedCaseInsensitiveContains(searchText)
+                || row.kind.rawValue.localizedCaseInsensitiveContains(searchText)
+            let matchesOverload = !onlyOverloaded || row.isOverloaded
+            return matchesSearch && matchesOverload
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            headerBar
+        VStack(spacing: 0) {
+            toolbarHeader
+            Divider()
 
-            ScrollView([.horizontal, .vertical]) {
-                VStack(spacing: 0) {
-                    matrixHeader
-                    Divider().opacity(0.25)
+            if filteredRows.isEmpty {
+                emptyState
+            } else {
+                ScrollView([.horizontal, .vertical]) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        matrixHeader
+                        Divider()
 
-                    ForEach(visibleRows) { row in
-                        matrixRow(row)
-                        Divider().opacity(0.12)
+                        ForEach(filteredRows) { row in
+                            matrixRow(row)
+                            Divider()
+                        }
                     }
                 }
-                .padding(.bottom, 8)
             }
-            .modifier(LiquidGlassCardModifier(radius: 16, elevated: false))
+        }
+        .onChange(of: rows) { _, newRows in
+            if let currentID = selectedRowID, !newRows.contains(where: { $0.id == currentID }) {
+                selectedRowID = nil
+            }
         }
     }
 
-    private var headerBar: some View {
+    private var toolbarHeader: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Matrice des ressources")
-                    .font(.headline)
-                    .foregroundStyle(Theme.inkPrimary(for: colorScheme))
-                Text("\(rows.filter(\.isOverloaded).count) surcharge(s) détectée(s)")
-                    .font(.caption)
-                    .foregroundStyle(Theme.inkSecondary(for: colorScheme))
-            }
+            TextField("Filtrer les ressources…", text: $searchText)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 260)
+
+            Toggle("Surcharges uniquement", isOn: $onlyOverloaded)
+                .toggleStyle(.switch)
 
             Spacer()
 
-            Button {
-                onlyOverloaded.toggle()
-            } label: {
-                Label(
-                    onlyOverloaded ? "Surcharges uniquement" : "Toutes les ressources",
-                    systemImage: onlyOverloaded ? "exclamationmark.triangle.fill" : "square.grid.2x2"
-                )
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(onlyOverloaded ? Theme.overloadRed : Theme.inkPrimary(for: colorScheme))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(
-                    (onlyOverloaded ? Theme.overloadRed : Theme.accentBlue).opacity(0.14),
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.plain)
+            Text("\(filteredRows.count) ressource(s)")
+                .font(.caption)
+                .foregroundStyle(Theme.inkSecondary(for: colorScheme))
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private var matrixHeader: some View {
@@ -94,22 +77,23 @@ struct ResourceMatrixView: View {
             Text("Ressource")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.inkSecondary(for: colorScheme))
-                .frame(width: 220, alignment: .leading)
+                .frame(width: 228, alignment: .leading)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.vertical, 8)
 
             ForEach(Array(periodLabels.enumerated()), id: \.offset) { _, label in
                 Text(label)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.inkSecondary(for: colorScheme))
-                    .frame(width: 76)
-                    .padding(.vertical, 10)
+                    .frame(width: 76, alignment: .center)
+                    .padding(.vertical, 8)
             }
         }
     }
 
     private func matrixRow(_ row: ResourceAllocationRow) -> some View {
         let isSelected = selectedRowID == row.id
+        let columnCount = max(periodLabels.count, row.loads.count)
 
         return HStack(spacing: 0) {
             Button {
@@ -121,8 +105,10 @@ struct ResourceMatrixView: View {
                         Text(row.resourceName)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(Theme.inkPrimary(for: colorScheme))
+                            .lineLimit(1)
+
                         if row.isOverloaded {
-                            Text("\(Int(row.peakLoad))%")
+                            Text("\(Int(row.peakLoadPercent.rounded()))%")
                                 .font(.caption2.bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -130,39 +116,48 @@ struct ResourceMatrixView: View {
                                 .foregroundStyle(Theme.overloadRed)
                         }
                     }
-                    Text(row.role)
+
+                    Text(row.kind.rawValue.capitalized)
                         .font(.caption2)
                         .foregroundStyle(Theme.inkSecondary(for: colorScheme))
                 }
-                .frame(width: 220, alignment: .leading)
+                .frame(width: 228, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
             }
             .buttonStyle(.plain)
 
-            ForEach(Array(row.loadsByPeriod.enumerated()), id: \.offset) { _, load in
-                loadCell(load: load, capacity: row.capacityPercent)
+            ForEach(0..<columnCount, id: \.self) { index in
+                let periodLoad = index < row.loads.count ? row.loads[index].loadPercent : 0
+                loadCell(load: periodLoad, capacity: row.capacityPercent)
             }
         }
         .background(isSelected ? Theme.accentBlue.opacity(0.08) : Color.clear)
     }
 
     private func loadCell(load: Double, capacity: Double) -> some View {
-        let overloaded = load > capacity
+        let overloaded = load > capacity + 0.0001
         let fillColor: Color = overloaded
             ? Theme.overloadRed.opacity(0.22)
             : (load > 0 ? Theme.accentBlue.opacity(0.14) : .clear)
 
-        return Text(load > 0 ? "\(Int(load))%" : "—")
+        return Text(load > 0 ? "\(Int(load.rounded()))%" : "—")
             .font(.caption.monospacedDigit().weight(overloaded ? .semibold : .regular))
             .foregroundStyle(overloaded ? Theme.overloadRed : Theme.inkPrimary(for: colorScheme))
-            .frame(width: 76, height: 42)
+            .frame(width: 76, height: 34)
             .background(fillColor)
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(overloaded ? Theme.overloadRed.opacity(0.55) : Color.clear, lineWidth: 1)
-            )
-            .padding(.horizontal, 3)
-            .padding(.vertical, 4)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 6) {
+            Text("Aucune affectation à afficher")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.inkPrimary(for: colorScheme))
+            Text("Ajuste le filtre ou vérifie les affectations du projet.")
+                .font(.caption)
+                .foregroundStyle(Theme.inkSecondary(for: colorScheme))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
     }
 }

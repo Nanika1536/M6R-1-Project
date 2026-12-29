@@ -70,7 +70,7 @@ struct M6ra1ProjectApp: App {
             )
             project.tasks.append(task)
             selectedTaskID = task.id
-            ScheduleEngine.recalculate(project: &project)
+            ProjectScheduleBridge.recalculate(&project)
 
         case "+ Jalon":
             let nextIndex = project.tasks.count + 1
@@ -82,10 +82,10 @@ struct M6ra1ProjectApp: App {
             )
             project.tasks.append(milestone)
             selectedTaskID = milestone.id
-            ScheduleEngine.recalculate(project: &project)
+            ProjectScheduleBridge.recalculate(&project)
 
         case "Planif. auto":
-            ScheduleEngine.recalculate(project: &project)
+            ProjectScheduleBridge.recalculate(&project)
 
         default:
             break

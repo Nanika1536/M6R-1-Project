@@ -2,177 +2,429 @@
 //  ScheduleEngine.swift
 //  M6ra1Project
 //
-//  Created by M6RA1 on 22/12/2026.
-//
+
 import Foundation
 
-struct ScheduleEngine {
-    static func recalculate(project: inout ProjectModel, calendar: Calendar = .current) {
-        let cal = project.calendar
-        let projectStart = snapToWorkingDay(project.startDate, workCalendar: cal, calendar: calendar)
+struct ScheduleTaskInput: Identifiable, Hashable {
+    let id: UUID
+    var name: String
+    var durationHours: Double
+    var calendarID: UUID?
+    var isSummary: Bool = false
+    var isManual: Bool = false
+    var manualStart: Date? = nil
+    var manualFinish: Date? = nil
+    var predecessors: [TaskDependency] = []
 
-        // Indexer les tâches
-        var indexById: [UUID: Int] = [:]
-        for (idx, t) in project.tasks.enumerated() {
-            indexById[t.id] = idx
+    static func == (lhs: ScheduleTaskInput, rhs: ScheduleTaskInput) -> Bool {
+        lhs.id == rhs.id &&
+        lhs.name == rhs.name &&
+        lhs.durationHours == rhs.durationHours &&
+        lhs.calendarID == rhs.calendarID &&
+        lhs.isSummary == rhs.isSummary &&
+        lhs.isManual == rhs.isManual &&
+        lhs.manualStart == rhs.manualStart &&
+        lhs.manualFinish == rhs.manualFinish
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(name)
+        hasher.combine(durationHours)
+        hasher.combine(calendarID)
+        hasher.combine(isSummary)
+        hasher.combine(isManual)
+        hasher.combine(manualStart)
+        hasher.combine(manualFinish)
+    }
+}
+
+struct ScheduleTaskResult: Identifiable, Hashable {
+    let id: UUID
+    var earlyStart: Date
+    var earlyFinish: Date
+    var lateStart: Date
+    var lateFinish: Date
+    var totalSlackHours: Double
+    var isCritical: Bool
+}
+
+struct ScheduleResult: Hashable {
+    var tasks: [UUID: ScheduleTaskResult]
+    var projectStart: Date
+    var projectFinish: Date
+    var hasCycle: Bool
+}
+
+enum ScheduleEngine {
+    static func recalculate(
+        projectStart: Date,
+        tasks: [ScheduleTaskInput],
+        calendars: [ProjectCalendar],
+        calendar: Calendar = .current
+    ) -> ScheduleResult {
+        guard !tasks.isEmpty else {
+            return ScheduleResult(
+                tasks: [:],
+                projectStart: projectStart,
+                projectFinish: projectStart,
+                hasCycle: false
+            )
         }
 
-        // 1. Passe avant (tâches feuilles automatiques)
-        var es: [UUID: Date] = [:]
-        var ef: [UUID: Date] = [:]
+        let calendarByID = Dictionary(uniqueKeysWithValues: calendars.map { ($0.id, $0) })
+        let defaultCalendar = calendars.first ?? ProjectCalendar()
+        let taskByID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
 
-        for idx in project.tasks.indices {
-            let task = project.tasks[idx]
-            if task.isSummary { continue }
+        let (orderedIDs, hasCycle) = topologicalSort(tasks: tasks)
 
-            if task.schedulingMode == .manual {
-                let s = calendar.startOfDay(for: task.startDate)
-                let f = task.durationDays == 0 ? s : cal.addWorkingDays(task.durationDays, to: s, calendar: calendar)
-                es[task.id] = s
-                ef[task.id] = f
+        var earlyStartMap: [UUID: Date] = [:]
+        var earlyFinishMap: [UUID: Date] = [:]
+
+        for taskID in orderedIDs {
+            guard let task = taskByID[taskID] else { continue }
+            let cal = task.calendarID.flatMap { calendarByID[$0] } ?? defaultCalendar
+
+            if task.isManual, let mStart = task.manualStart {
+                let start = snapToWorkingTime(date: mStart, projectCalendar: cal, calendar: calendar)
+                let finish = task.manualFinish ?? addWorkingHours(
+                    from: start,
+                    hours: task.durationHours,
+                    projectCalendar: cal,
+                    calendar: calendar
+                )
+                earlyStartMap[taskID] = start
+                earlyFinishMap[taskID] = max(start, finish)
                 continue
             }
 
-            var candidateStart = projectStart
-            if task.constraintType == .mustStartOn || task.constraintType == .startNoEarlierThan,
-               let cDate = task.constraintDate {
-                let snapped = snapToWorkingDay(cDate, workCalendar: cal, calendar: calendar)
-                if snapped > candidateStart { candidateStart = snapped }
-            }
+            var candidateStart = snapToWorkingTime(date: projectStart, projectCalendar: cal, calendar: calendar)
 
-            let incoming = project.dependencies.filter { $0.successorId == task.id }
-            for dep in incoming {
-                guard let predEF = ef[dep.predecessorId], let predES = es[dep.predecessorId] else { continue }
+            for dep in task.predecessors {
+                let predID = dep.predecessorId
+                guard let predStart = earlyStartMap[predID],
+                      let predFinish = earlyFinishMap[predID] else { continue }
 
-                let requiredStart: Date
+                let lagHours = Double(dep.lagHours)
+                let lagSeconds = TimeInterval(lagHours * 3600.0)
+                let requiredDate: Date
+
                 switch dep.type {
                 case .finishToStart:
-                    requiredStart = cal.addWorkingDays(dep.lagDays, to: predEF, calendar: calendar)
+                    requiredDate = predFinish.addingTimeInterval(lagSeconds)
                 case .startToStart:
-                    requiredStart = cal.addWorkingDays(dep.lagDays, to: predES, calendar: calendar)
+                    requiredDate = predStart.addingTimeInterval(lagSeconds)
                 case .finishToFinish:
-                    let reqFinish = cal.addWorkingDays(dep.lagDays, to: predEF, calendar: calendar)
-                    requiredStart = cal.addWorkingDays(-max(0, task.durationDays), to: reqFinish, calendar: calendar)
+                    let targetFinish = predFinish.addingTimeInterval(lagSeconds)
+                    requiredDate = subtractWorkingHours(
+                        from: targetFinish,
+                        hours: task.durationHours,
+                        projectCalendar: cal,
+                        calendar: calendar
+                    )
                 case .startToFinish:
-                    let baseDate = cal.addWorkingDays(dep.lagDays, to: predES, calendar: calendar)
-                    requiredStart = cal.addWorkingDays(-max(0, task.durationDays), to: baseDate, calendar: calendar)
+                    let targetFinish = predStart.addingTimeInterval(lagSeconds)
+                    requiredDate = subtractWorkingHours(
+                        from: targetFinish,
+                        hours: task.durationHours,
+                        projectCalendar: cal,
+                        calendar: calendar
+                    )
                 }
-                if requiredStart > candidateStart {
-                    candidateStart = requiredStart
+
+                let snapped = snapToWorkingTime(date: requiredDate, projectCalendar: cal, calendar: calendar)
+                if snapped > candidateStart {
+                    candidateStart = snapped
                 }
             }
-            
-            candidateStart = snapToWorkingDay(candidateStart, workCalendar: cal, calendar: calendar)
-            let dur = max(0, task.durationDays)
-            let finish = dur == 0 ? candidateStart : cal.addWorkingDays(dur, to: candidateStart, calendar: calendar)
 
-            es[task.id] = candidateStart
-            ef[task.id] = finish
+            let finish = addWorkingHours(
+                from: candidateStart,
+                hours: task.durationHours,
+                projectCalendar: cal,
+                calendar: calendar
+            )
+            earlyStartMap[taskID] = candidateStart
+            earlyFinishMap[taskID] = finish
         }
 
-        // 2. Agréger les tâches récapitulatives (WBS)
-        updateSummaryTasks(project: &project, es: &es, ef: &ef, calendar: calendar)
+        let projectFinish = earlyFinishMap.values.max() ?? projectStart
 
-        // 3. Passe arrière + marge totale + chemin critique
-        let projectFinish = ef.values.max() ?? projectStart
-        var ls: [UUID: Date] = [:]
-        var lf: [UUID: Date] = [:]
-
-        for idx in project.tasks.indices.reversed() {
-            let task = project.tasks[idx]
-            if task.isSummary { continue }
-
-            var latestF = projectFinish
-            if task.constraintType == .mustFinishOn, let cDate = task.constraintDate {
-                latestF = min(latestF, calendar.startOfDay(for: cDate))
+        var successors: [UUID: [(successorID: UUID, dep: TaskDependency)]] = [:]
+        for task in tasks {
+            for dep in task.predecessors {
+                successors[dep.predecessorId, default: []].append((task.id, dep))
             }
+        }
 
-            let outgoing = project.dependencies.filter { $0.predecessorId == task.id }
-            for dep in outgoing {
-                guard let succLS = ls[dep.successorId], let succLF = lf[dep.successorId] else { continue }
-                let allowedFinish: Date
-                switch dep.type {
-                case .finishToStart:
-                    allowedFinish = cal.addWorkingDays(-dep.lagDays, to: succLS, calendar: calendar)
-                case .startToStart:
-                    let sStart = cal.addWorkingDays(-dep.lagDays, to: succLS, calendar: calendar)
-                    allowedFinish = cal.addWorkingDays(max(0, task.durationDays), to: sStart, calendar: calendar)
-                case .finishToFinish:
-                    allowedFinish = cal.addWorkingDays(-dep.lagDays, to: succLF, calendar: calendar)
-                case .startToFinish:
-                    allowedFinish = cal.addWorkingDays(-dep.lagDays, to: succLF, calendar: calendar)
+        var lateStartMap: [UUID: Date] = [:]
+        var lateFinishMap: [UUID: Date] = [:]
+
+        for taskID in orderedIDs.reversed() {
+            guard let task = taskByID[taskID] else { continue }
+            let cal = task.calendarID.flatMap { calendarByID[$0] } ?? defaultCalendar
+
+            let succs = successors[taskID] ?? []
+            var candidateFinish = projectFinish
+
+            if !succs.isEmpty {
+                candidateFinish = .distantFuture
+                for (succID, dep) in succs {
+                    guard let succLS = lateStartMap[succID],
+                          let succLF = lateFinishMap[succID] else { continue }
+
+                    let lagHours = Double(dep.lagHours)
+                    let lagSeconds = TimeInterval(lagHours * 3600.0)
+                    let allowedFinish: Date
+
+                    switch dep.type {
+                    case .finishToStart:
+                        allowedFinish = succLS.addingTimeInterval(-lagSeconds)
+                    case .startToStart:
+                        let allowedStart = succLS.addingTimeInterval(-lagSeconds)
+                        allowedFinish = addWorkingHours(
+                            from: allowedStart,
+                            hours: task.durationHours,
+                            projectCalendar: cal,
+                            calendar: calendar
+                        )
+                    case .finishToFinish:
+                        allowedFinish = succLF.addingTimeInterval(-lagSeconds)
+                    case .startToFinish:
+                        let allowedStart = succLF.addingTimeInterval(-lagSeconds)
+                        allowedFinish = addWorkingHours(
+                            from: allowedStart,
+                            hours: task.durationHours,
+                            projectCalendar: cal,
+                            calendar: calendar
+                        )
+                    }
+
+                    if allowedFinish < candidateFinish {
+                        candidateFinish = allowedFinish
+                    }
                 }
-                if allowedFinish < latestF { latestF = allowedFinish }
+                if candidateFinish == .distantFuture {
+                    candidateFinish = projectFinish
+                }
             }
 
-            let dur = max(0, task.durationDays)
-            let latestS = dur == 0 ? latestF : cal.addWorkingDays(-dur, to: latestF, calendar: calendar)
-
-            lf[task.id] = latestF
-            ls[task.id] = latestS
-
-            let taskES = es[task.id] ?? projectStart
-            let taskEF = ef[task.id] ?? projectStart
-            let slack = cal.workingDaysBetween(start: taskES, end: latestS, calendar: calendar)
-
-            project.tasks[idx].startDate = taskES
-            project.tasks[idx].endDate = taskEF
-            project.tasks[idx].earlyStart = taskES
-            project.tasks[idx].earlyFinish = taskEF
-            project.tasks[idx].lateStart = latestS
-            project.tasks[idx].lateFinish = latestF
-            project.tasks[idx].totalSlackDays = slack
-            project.tasks[idx].isCritical = (task.schedulingMode == .automatic) && (slack <= 0)
+            let lateStart = subtractWorkingHours(
+                from: candidateFinish,
+                hours: task.durationHours,
+                projectCalendar: cal,
+                calendar: calendar
+            )
+            lateFinishMap[taskID] = candidateFinish
+            lateStartMap[taskID] = lateStart
         }
 
-        // Synchroniser l'affichage des tâches récapitulatives
-        for idx in project.tasks.indices where project.tasks[idx].isSummary {
-            let id = project.tasks[idx].id
-            project.tasks[idx].startDate = es[id] ?? projectStart
-            project.tasks[idx].endDate = ef[id] ?? projectStart
-            project.tasks[idx].earlyStart = es[id] ?? projectStart
-            project.tasks[idx].earlyFinish = ef[id] ?? projectStart
-            project.tasks[idx].isCritical = false
+        var results: [UUID: ScheduleTaskResult] = [:]
+        for task in tasks {
+            let es = earlyStartMap[task.id] ?? projectStart
+            let ef = earlyFinishMap[task.id] ?? es
+            let ls = lateStartMap[task.id] ?? es
+            let lf = lateFinishMap[task.id] ?? ef
+
+            let slackHours = max(0, ls.timeIntervalSince(es) / 3600.0)
+            let isCritical = !hasCycle && slackHours <= 0.0001
+
+            results[task.id] = ScheduleTaskResult(
+                id: task.id,
+                earlyStart: es,
+                earlyFinish: ef,
+                lateStart: ls,
+                lateFinish: lf,
+                totalSlackHours: slackHours,
+                isCritical: isCritical
+            )
         }
+
+        return ScheduleResult(
+            tasks: results,
+            projectStart: projectStart,
+            projectFinish: projectFinish,
+            hasCycle: hasCycle
+        )
     }
 
-    private static func updateSummaryTasks(
-        project: inout ProjectModel,
-        es: inout [UUID: Date],
-        ef: inout [UUID: Date],
-        calendar: Calendar
-    ) {
-        for idx in project.tasks.indices.reversed() {
-            let summary = project.tasks[idx]
-            guard summary.isSummary else { continue }
+    static func workingWindows(
+        for date: Date,
+        projectCalendar: ProjectCalendar,
+        calendar: Calendar = .current
+    ) -> [WorkingWindow] {
+        let dayStart = calendar.startOfDay(for: date)
+        let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart
 
-            var childIndices: [Int] = []
-            for j in (idx + 1)..<project.tasks.count {
-                if project.tasks[j].level <= summary.level { break }
-                childIndices.append(j)
-            }
-            guard !childIndices.isEmpty else { continue }
-
-            let starts = childIndices.compactMap { es[project.tasks[$0].id] }
-            let finishes = childIndices.compactMap { ef[project.tasks[$0].id] }
-            if let minStart = starts.min(), let maxFinish = finishes.max() {
-                es[summary.id] = minStart
-                ef[summary.id] = maxFinish
-                project.tasks[idx].durationDays = project.calendar.workingDaysBetween(start: minStart, end: maxFinish, calendar: calendar)
-            }
+        let matchingExceptions = projectCalendar.exceptions.filter { ex in
+            ex.startDate < dayEnd && ex.endDate >= dayStart
         }
+        if let lastException = matchingExceptions.last {
+            if !lastException.isWorking { return [] }
+            if !lastException.windows.isEmpty { return lastException.windows }
+        }
+
+        let weekday = calendar.component(.weekday, from: date)
+        return projectCalendar.weeklyWindows[weekday] ?? []
     }
 
-    private static func snapToWorkingDay(_ date: Date, workCalendar: WorkCalendar, calendar: Calendar) -> Date {
-        var d = calendar.startOfDay(for: date)
-        while !workCalendar.isWorkingDay(d, calendar: calendar) {
-            d = calendar.date(byAdding: .day, value: 1, to: d) ?? d
+    static func snapToWorkingTime(
+        date: Date,
+        projectCalendar: ProjectCalendar,
+        calendar: Calendar = .current
+    ) -> Date {
+        var cursor = date
+        for _ in 0..<3650 {
+            let dayStart = calendar.startOfDay(for: cursor)
+            let windows = workingWindows(for: cursor, projectCalendar: projectCalendar, calendar: calendar)
+                .sorted { $0.startHour < $1.startHour }
+
+            for window in windows {
+                let start = dayStart.addingTimeInterval(TimeInterval(window.startHour * 3600.0))
+                let end = dayStart.addingTimeInterval(TimeInterval(window.endHour * 3600.0))
+                if cursor < start { return start }
+                if cursor >= start && cursor < end { return cursor }
+            }
+            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart) else { break }
+            cursor = nextDay
         }
-        return d
+        return date
+    }
+
+    static func addWorkingHours(
+        from start: Date,
+        hours: Double,
+        projectCalendar: ProjectCalendar,
+        calendar: Calendar = .current
+    ) -> Date {
+        var remaining = max(0, hours)
+        var cursor = snapToWorkingTime(date: start, projectCalendar: projectCalendar, calendar: calendar)
+        if remaining == 0 { return cursor }
+
+        for _ in 0..<3650 {
+            let dayStart = calendar.startOfDay(for: cursor)
+            let windows = workingWindows(for: cursor, projectCalendar: projectCalendar, calendar: calendar)
+                .sorted { $0.startHour < $1.startHour }
+
+            for window in windows {
+                let wStart = dayStart.addingTimeInterval(TimeInterval(window.startHour * 3600.0))
+                let wEnd = dayStart.addingTimeInterval(TimeInterval(window.endHour * 3600.0))
+                guard wEnd > cursor else { continue }
+                let effectiveStart = max(cursor, wStart)
+                let availableHours = wEnd.timeIntervalSince(effectiveStart) / 3600.0
+
+                if remaining <= availableHours {
+                    return effectiveStart.addingTimeInterval(TimeInterval(remaining * 3600.0))
+                }
+                remaining -= availableHours
+                cursor = wEnd
+            }
+            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart) else { break }
+            cursor = nextDay
+        }
+        return cursor
+    }
+
+    static func subtractWorkingHours(
+        from finish: Date,
+        hours: Double,
+        projectCalendar: ProjectCalendar,
+        calendar: Calendar = .current
+    ) -> Date {
+        var remaining = max(0, hours)
+        var cursor = finish
+        if remaining == 0 { return cursor }
+
+        for _ in 0..<3650 {
+            let dayStart = calendar.startOfDay(for: cursor)
+            let windows = workingWindows(for: cursor, projectCalendar: projectCalendar, calendar: calendar)
+                .sorted { $0.endHour > $1.endHour }
+
+            for window in windows {
+                let wStart = dayStart.addingTimeInterval(TimeInterval(window.startHour * 3600.0))
+                let wEnd = dayStart.addingTimeInterval(TimeInterval(window.endHour * 3600.0))
+                guard wStart < cursor else { continue }
+                let effectiveEnd = min(cursor, wEnd)
+                let availableHours = effectiveEnd.timeIntervalSince(wStart) / 3600.0
+
+                if remaining <= availableHours {
+                    return effectiveEnd.addingTimeInterval(TimeInterval(-remaining * 3600.0))
+                }
+                remaining -= availableHours
+                cursor = wStart
+            }
+            guard let prevDay = calendar.date(byAdding: .day, value: -1, to: dayStart) else { break }
+            cursor = prevDay.addingTimeInterval(24 * 3600)
+        }
+        return cursor
+    }
+
+    private static func topologicalSort(tasks: [ScheduleTaskInput]) -> ([UUID], Bool) {
+        let taskIDs = tasks.map(\.id)
+        let idSet = Set(taskIDs)
+        var inDegree: [UUID: Int] = Dictionary(uniqueKeysWithValues: taskIDs.map { ($0, 0) })
+        var adjacency: [UUID: [UUID]] = [:]
+
+        for task in tasks {
+            let uniquePreds = Set(task.predecessors.map(\.predecessorId)).intersection(idSet)
+            inDegree[task.id] = uniquePreds.count
+            for pred in uniquePreds {
+                adjacency[pred, default: []].append(task.id)
+            }
+        }
+
+        var queue = taskIDs.filter { (inDegree[$0] ?? 0) == 0 }
+        var order: [UUID] = []
+
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            order.append(current)
+            for next in adjacency[current] ?? [] {
+                let updated = (inDegree[next] ?? 1) - 1
+                inDegree[next] = updated
+                if updated == 0 {
+                    queue.append(next)
+                }
+            }
+        }
+
+        let hasCycle = order.count < taskIDs.count
+        if hasCycle {
+            let remaining = taskIDs.filter { !order.contains($0) }
+            order.append(contentsOf: remaining)
+        }
+        return (order, hasCycle)
     }
 }
+enum ProjectScheduleBridge {
+    static func recalculate(_ project: inout ProjectModel) {
+        let inputs: [ScheduleTaskInput] = project.tasks.map { task in
+            let deps = project.dependencies.filter { $0.successorId == task.id }
+            return ScheduleTaskInput(
+                id: task.id,
+                name: task.name,
+                durationHours: Double(task.durationDays) * 8.0,
+                calendarID: nil,
+                isSummary: false,
+                isManual: task.schedulingMode == .manual,
+                manualStart: task.startDate,
+                manualFinish: task.endDate,
+                predecessors: deps
+            )
+        }
 
-private extension Date {
-    static func + (lhs: Date, rhs: TimeInterval) -> Date { lhs.addingTimeInterval(rhs) }
+        let result = ScheduleEngine.recalculate(
+            projectStart: project.startDate,
+            tasks: inputs,
+            calendars: [ProjectCalendar()]
+        )
+
+        for index in project.tasks.indices {
+            let taskID = project.tasks[index].id
+            if let res = result.tasks[taskID] {
+                project.tasks[index].startDate = res.earlyStart
+                project.tasks[index].endDate = res.earlyFinish
+            }
+        }
+    }
 }
-

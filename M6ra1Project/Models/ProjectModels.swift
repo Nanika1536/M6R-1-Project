@@ -25,18 +25,16 @@ enum TaskConstraintType: String, Codable, CaseIterable {
     case startNoEarlierThan = "Début au plus tôt"
 }
 
-enum ResourceKind: String, Codable, CaseIterable {
-    case work     = "Travail"
-    case material = "Matériel"
-    case cost     = "Coût"
-}
-
 struct TaskDependency: Identifiable, Codable, Equatable {
     var id = UUID()
     var predecessorId: UUID
     var successorId: UUID
     var type: DependencyType = .finishToStart
-    var lagDays: Int = 0 // Négatif = avance (lead), positif = retard (lag)
+    var lagDays: Int = 0
+    var lagHours: Double = 0
+    var effectiveLagHours: Double {
+        lagHours != 0 ? lagHours : Double(lagDays) * 8.0
+    }
 }
 
 struct ResourceItem: Identifiable, Codable, Equatable {

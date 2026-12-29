@@ -39,7 +39,7 @@ enum SampleProjectFactory {
                 ResourceAssignment(taskId: engine.id, resourceId: resources[2].id, units: 1.5)
             ]
         )
-        ScheduleEngine.recalculate(project: &project)
+        ProjectScheduleBridge.recalculate(&project)
         return project
     }
 }
