@@ -15,6 +15,7 @@ struct M6RootShellView<Content: View>: View {
     let projectTitle: String
     let autoScheduleEnabled: Bool
     let hasOpenProject: Bool
+    let hasUnsavedChanges: Bool
     let onOpenProjectInfo: () -> Void
     let onOpenWorkTime: () -> Void
     let onOpenAssign: () -> Void
@@ -23,6 +24,9 @@ struct M6RootShellView<Content: View>: View {
     let onAutoSchedule: () -> Void
 
     // Actions câblables depuis M6ra1ProjectApp.swift
+    var onSaveProject: (() -> Void)? = nil
+    var onSaveProjectAs: (() -> Void)? = nil
+    var onExportMSPDIXML: (() -> Void)? = nil
     var onAddTask: (() -> Void)? = nil
     var onAddSubtask: (() -> Void)? = nil
     var onAddMilestone: (() -> Void)? = nil
@@ -31,12 +35,14 @@ struct M6RootShellView<Content: View>: View {
     var onAddResource: (() -> Void)? = nil
     var onAddMaterial: (() -> Void)? = nil
     var onAddCost: (() -> Void)? = nil
+    var onDeleteResource: (() -> Void)? = nil
     var onOpenSharedPool: (() -> Void)? = nil
     var onLevelSelection: (() -> Void)? = nil
     var onLevelAll: (() -> Void)? = nil
     var onLevelOptions: (() -> Void)? = nil
     var onClearLeveling: (() -> Void)? = nil
     var onOpenTaskInfo: (() -> Void)? = nil
+    var onOpenResourceInfo: (() -> Void)? = nil
     var onOpenNotes: (() -> Void)? = nil
     var onOpenDetails: (() -> Void)? = nil
     var onOpenPlanner: (() -> Void)? = nil
@@ -54,12 +60,16 @@ struct M6RootShellView<Content: View>: View {
         projectTitle: String,
         autoScheduleEnabled: Bool,
         hasOpenProject: Bool = true,
+        hasUnsavedChanges: Bool = false,
         onOpenProjectInfo: @escaping () -> Void,
         onOpenWorkTime: @escaping () -> Void,
         onOpenAssign: @escaping () -> Void,
         onExportPDF: @escaping () -> Void,
         onExportCSV: @escaping () -> Void,
         onAutoSchedule: @escaping () -> Void,
+        onSaveProject: (() -> Void)? = nil,
+        onSaveProjectAs: (() -> Void)? = nil,
+        onExportMSPDIXML: (() -> Void)? = nil,
         onAddTask: (() -> Void)? = nil,
         onAddSubtask: (() -> Void)? = nil,
         onAddMilestone: (() -> Void)? = nil,
@@ -68,12 +78,14 @@ struct M6RootShellView<Content: View>: View {
         onAddResource: (() -> Void)? = nil,
         onAddMaterial: (() -> Void)? = nil,
         onAddCost: (() -> Void)? = nil,
+        onDeleteResource: (() -> Void)? = nil,
         onOpenSharedPool: (() -> Void)? = nil,
         onLevelSelection: (() -> Void)? = nil,
         onLevelAll: (() -> Void)? = nil,
         onLevelOptions: (() -> Void)? = nil,
         onClearLeveling: (() -> Void)? = nil,
         onOpenTaskInfo: (() -> Void)? = nil,
+        onOpenResourceInfo: (() -> Void)? = nil,
         onOpenNotes: (() -> Void)? = nil,
         onOpenDetails: (() -> Void)? = nil,
         onOpenPlanner: (() -> Void)? = nil,
@@ -86,12 +98,16 @@ struct M6RootShellView<Content: View>: View {
         self.projectTitle = projectTitle
         self.autoScheduleEnabled = autoScheduleEnabled
         self.hasOpenProject = hasOpenProject
+        self.hasUnsavedChanges = hasUnsavedChanges
         self.onOpenProjectInfo = onOpenProjectInfo
         self.onOpenWorkTime = onOpenWorkTime
         self.onOpenAssign = onOpenAssign
         self.onExportPDF = onExportPDF
         self.onExportCSV = onExportCSV
         self.onAutoSchedule = onAutoSchedule
+        self.onSaveProject = onSaveProject
+        self.onSaveProjectAs = onSaveProjectAs
+        self.onExportMSPDIXML = onExportMSPDIXML
         self.onAddTask = onAddTask
         self.onAddSubtask = onAddSubtask
         self.onAddMilestone = onAddMilestone
@@ -100,12 +116,14 @@ struct M6RootShellView<Content: View>: View {
         self.onAddResource = onAddResource
         self.onAddMaterial = onAddMaterial
         self.onAddCost = onAddCost
+        self.onDeleteResource = onDeleteResource
         self.onOpenSharedPool = onOpenSharedPool
         self.onLevelSelection = onLevelSelection
         self.onLevelAll = onLevelAll
         self.onLevelOptions = onLevelOptions
         self.onClearLeveling = onClearLeveling
         self.onOpenTaskInfo = onOpenTaskInfo
+        self.onOpenResourceInfo = onOpenResourceInfo
         self.onOpenNotes = onOpenNotes
         self.onOpenDetails = onOpenDetails
         self.onOpenPlanner = onOpenPlanner
@@ -126,6 +144,7 @@ struct M6RootShellView<Content: View>: View {
                         .frame(width: 224)
 
                     contentCard(palette: p)
+                        .trackpadZoom(zoomPercent: $zoomPercent)
                 }
 
                 statusBarCard(palette: p)
@@ -180,14 +199,19 @@ struct M6RootShellView<Content: View>: View {
 
     private func ribbonProjectMenu(palette p: M6Palette) -> some View {
         Menu {
-            Text(projectTitle)
+            Text(hasUnsavedChanges ? "\(projectTitle) •" : projectTitle)
+            Divider()
+            Button("Enregistrer", action: { trigger(onSaveProject, fallback: "Enregistrer projet") })
+                .disabled(!hasOpenProject)
+            Button("Enregistrer sous…", action: { trigger(onSaveProjectAs, fallback: "Enregistrer sous") })
+                .disabled(!hasOpenProject)
             Divider()
             Button("Informations sur le projet…", action: onOpenProjectInfo)
             Button("Modifier le temps de travail…", action: onOpenWorkTime)
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "folder.fill")
-                Text(projectTitle)
+                Text(hasUnsavedChanges ? "\(projectTitle) •" : projectTitle)
                     .fontWeight(.semibold)
                     .lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2)
@@ -258,6 +282,11 @@ struct M6RootShellView<Content: View>: View {
             HStack(alignment: .top, spacing: 10) {
                 switch selectedTab {
                 case .fichier:
+                    ribbonGroup(title: "Enregistrer", palette: p) {
+                        pillButton("Enregistrer", active: true, enabled: hasOpenProject, action: { trigger(onSaveProject, fallback: "Enregistrer projet") }, palette: p)
+                        pillButton("Enregistrer sous…", active: false, enabled: hasOpenProject, action: { trigger(onSaveProjectAs, fallback: "Enregistrer sous") }, palette: p)
+                        pillButton("Export MS Project (.xml)", active: false, enabled: hasOpenProject, action: { trigger(onExportMSPDIXML, fallback: "Export XML MSPDI") }, palette: p)
+                    }
                     ribbonGroup(title: "Export", palette: p) {
                         pillButton("Exporter PDF", active: false, enabled: hasOpenProject, action: onExportPDF, palette: p)
                         pillButton("Exporter Excel (.csv)", active: false, enabled: hasOpenProject, action: onExportCSV, palette: p)
@@ -295,6 +324,7 @@ struct M6RootShellView<Content: View>: View {
                         pillButton("+ Ressource", active: false, enabled: hasOpenProject, action: { trigger(onAddResource, fallback: "Ajout ressource") }, palette: p)
                         pillButton("Matériel", active: false, enabled: hasOpenProject, action: { trigger(onAddMaterial, fallback: "Ajout matériel") }, palette: p)
                         pillButton("Coût", active: false, enabled: hasOpenProject, action: { trigger(onAddCost, fallback: "Ajout coût") }, palette: p)
+                        pillButton("Supprimer", active: false, enabled: hasOpenProject, action: { trigger(onDeleteResource, fallback: "Suppression ressource") }, palette: p)
                     }
                     ribbonGroup(title: "Affectations", palette: p) {
                         pillButton("Affecter", active: false, enabled: hasOpenProject, action: onOpenAssign, palette: p)
@@ -307,9 +337,9 @@ struct M6RootShellView<Content: View>: View {
                         pillButton("Effacer", active: false, enabled: hasOpenProject, action: { trigger(onClearLeveling, fallback: "Réinitialiser nivelage") }, palette: p)
                     }
                     ribbonGroup(title: "Propriétés", palette: p) {
-                        pillButton("Informations", active: false, enabled: hasOpenProject, action: onOpenTaskInfo ?? onOpenProjectInfo, palette: p)
-                        pillButton("Notes", active: false, enabled: hasOpenProject, action: { trigger(onOpenNotes, fallback: "Notes") }, palette: p)
-                        pillButton("Détails", active: false, enabled: hasOpenProject, action: { trigger(onOpenDetails, fallback: "Détails") }, palette: p)
+                        pillButton("Informations", active: false, enabled: hasOpenProject, action: onOpenResourceInfo ?? onOpenTaskInfo ?? onOpenProjectInfo, palette: p)
+                        pillButton("Notes", active: false, enabled: hasOpenProject, action: onOpenResourceInfo ?? { trigger(onOpenNotes, fallback: "Notes") }, palette: p)
+                        pillButton("Détails", active: false, enabled: hasOpenProject, action: onOpenResourceInfo ?? { trigger(onOpenDetails, fallback: "Détails") }, palette: p)
                         pillButton("Planificateur", active: false, enabled: true, action: onOpenPlanner ?? { selectedRoute = .equipe }, palette: p)
                     }
 
@@ -469,11 +499,13 @@ struct M6RootShellView<Content: View>: View {
 
     private func statusBarCard(palette p: M6Palette) -> some View {
         let manualColor = Color(red: 0.92, green: 0.62, blue: 0.14)
-        let statusMessage = statusNotice ?? (autoScheduleEnabled ? "Prêt · Planification automatique" : "Prêt · Planification manuelle")
+        let baseStatus = autoScheduleEnabled ? "Prêt · Planification automatique" : "Prêt · Planification manuelle"
+        let dirtySuffix = hasUnsavedChanges ? " · Modifications non enregistrées" : ""
+        let statusMessage = statusNotice ?? (baseStatus + dirtySuffix)
 
         return HStack(spacing: 12) {
             Circle()
-                .fill(statusNotice != nil ? p.accentBlue : (autoScheduleEnabled ? p.accentGreen : manualColor))
+                .fill(statusNotice != nil ? p.accentBlue : (hasUnsavedChanges ? manualColor : (autoScheduleEnabled ? p.accentGreen : manualColor)))
                 .frame(width: 7, height: 7)
             Text(statusMessage)
                 .font(.caption)
@@ -488,6 +520,10 @@ struct M6RootShellView<Content: View>: View {
             }
 
             Spacer()
+
+            Text("Trackpad : pincer = zoom")
+                .font(.caption2)
+                .foregroundStyle(p.textSecondary)
 
             Button("−") { zoomPercent = max(50, zoomPercent - 10) }
                 .buttonStyle(.plain)

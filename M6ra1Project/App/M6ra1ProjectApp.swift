@@ -2,7 +2,7 @@
 //  M6ra1ProjectApp.swift
 //  M6ra1Project
 //
-//  Created by M6RA1 on 22/12/2026.
+//  Created by M6RA1 on 31/12/2026.
 //
 import SwiftUI
 import AppKit
@@ -19,14 +19,25 @@ struct M6ra1ProjectApp: App {
     @State private var autoScheduleEnabled: Bool = true
 
     @State private var showCommandPalette = false
+    @State private var showNewProjectSheet = false
+    @State private var draftProjectTitle: String = "Nouveau projet"
+    @State private var draftProjectStartDate: Date = Date()
+
     @State private var showProjectInfoModal = false
     @State private var showTaskInfoModal = false
+    @State private var showResourceInfoModal = false
     @State private var showAssignResourcesModal = false
     @State private var showWorkTimeModal = false
 
     @State private var project: ProjectModel? = nil
+    @State private var currentProjectURL: URL? = nil
+    @State private var hasUnsavedChanges: Bool = false
+    @State private var pendingActionAfterSavePrompt: (() -> Void)? = nil
+    @State private var showUnsavedDialog: Bool = false
+
     @State private var currencyCode: String = "MGA"
     @State private var selectedTaskID: UUID?
+    @State private var selectedResourceID: UUID?
     @State private var selectedResourceIDs: Set<UUID> = []
     @State private var alertMessage: String?
     @State private var undoStore = UndoHistoryStore(maxDepth: 30)
@@ -42,7 +53,10 @@ struct M6ra1ProjectApp: App {
         guard project != nil else { return nil }
         return Binding(
             get: { project! },
-            set: { project = $0 }
+            set: {
+                project = $0
+                hasUnsavedChanges = true
+            }
         )
     }
 
@@ -62,6 +76,27 @@ struct M6ra1ProjectApp: App {
                       let idx = current.tasks.firstIndex(where: { $0.id == selectedID }) else { return }
                 current.tasks[idx] = updated
                 project = current
+                hasUnsavedChanges = true
+            }
+        )
+    }
+
+    private var selectedResourceBinding: Binding<ResourceItem>? {
+        guard let current = project, !current.resources.isEmpty else { return nil }
+        let targetID = selectedResourceID ?? current.resources.first?.id
+        guard let id = targetID, current.resources.contains(where: { $0.id == id }) else { return nil }
+
+        return Binding(
+            get: {
+                project?.resources.first(where: { $0.id == id })
+                    ?? ResourceItem(name: "Ressource", kind: .work, hourlyRate: 0)
+            },
+            set: { updated in
+                guard var proj = project,
+                      let idx = proj.resources.firstIndex(where: { $0.id == id }) else { return }
+                proj.resources[idx] = updated
+                project = proj
+                hasUnsavedChanges = true
             }
         )
     }
@@ -83,6 +118,7 @@ struct M6ra1ProjectApp: App {
                 projectTitle: project?.title ?? "Aucun projet ouvert",
                 autoScheduleEnabled: autoScheduleEnabled,
                 hasOpenProject: project != nil,
+                hasUnsavedChanges: hasUnsavedChanges,
                 onOpenProjectInfo: {
                     if project != nil { showProjectInfoModal = true }
                 },
@@ -103,19 +139,27 @@ struct M6ra1ProjectApp: App {
                 onExportPDF: { handleAction("Exporter PDF") },
                 onExportCSV: { handleAction("Exporter Excel") },
                 onAutoSchedule: { handleAction("Planif. auto") },
+                onSaveProject: { _ = saveProject(forceSaveAs: false) },
+                onSaveProjectAs: { _ = saveProject(forceSaveAs: true) },
+                onExportMSPDIXML: { exportMSPDIXML() },
                 onAddTask: { handleAction("+ Tâche") },
                 onAddSubtask: { handleAction("+ Sous-tâche") },
                 onAddMilestone: { handleAction("+ Jalon") },
                 onDeleteTask: { handleAction("Supprimer tâche") },
                 onLinkTasks: { handleAction("Lier") },
                 onAddResource: { handleAction("+ Ressource") },
+                onDeleteResource: { handleAction("Supprimer ressource") },
                 onLevelAll: { handleAction("Niveler tout") },
+                onClearLeveling: { handleAction("Effacer nivelage") },
                 onOpenTaskInfo: {
                     if selectedTaskBinding != nil {
                         showTaskInfoModal = true
                     } else if project != nil {
                         showProjectInfoModal = true
                     }
+                },
+                onOpenResourceInfo: {
+                    openSelectedResourceEditor()
                 },
                 onOpenPlanner: {
                     route = .equipe
@@ -127,8 +171,14 @@ struct M6ra1ProjectApp: App {
                     startupChoiceView
                 }
             }
+            .onChange(of: route) { _, newRoute in
+                syncRibbonTab(for: newRoute)
+            }
             .frame(minWidth: 1080, minHeight: 680)
             .preferredColorScheme(colorSchemePreference.wrappedValue.colorScheme)
+            .sheet(isPresented: $showNewProjectSheet) {
+                newProjectDialog
+            }
             .sheet(isPresented: $showCommandPalette) {
                 CommandPaletteView(isPresented: $showCommandPalette) { command in
                     handleAction(command)
@@ -144,6 +194,21 @@ struct M6ra1ProjectApp: App {
                     TaskInfoModalView(task: taskBinding)
                 }
             }
+            .sheet(isPresented: $showResourceInfoModal) {
+                if let resourceBinding = selectedResourceBinding, let current = project {
+                    let summary = ResourceLevelingEngine.computeLoad(project: current).first {
+                        $0.id == resourceBinding.wrappedValue.id
+                    }
+                    ResourceInfoModalView(
+                        resource: resourceBinding,
+                        currencyCode: current.currencyCode,
+                        loadSummary: summary,
+                        onDelete: {
+                            handleAction("Supprimer ressource")
+                        }
+                    )
+                }
+            }
             .sheet(isPresented: $showAssignResourcesModal) {
                 if let current = project {
                     AssignResourcesModalView(
@@ -155,6 +220,31 @@ struct M6ra1ProjectApp: App {
             .sheet(isPresented: $showWorkTimeModal) {
                 WorkTimeModalView()
             }
+            .confirmationDialog(
+                "Modifications non enregistrées",
+                isPresented: $showUnsavedDialog,
+                titleVisibility: .visible
+            ) {
+                Button("Enregistrer") {
+                    let saved = saveProject(forceSaveAs: false)
+                    if saved {
+                        let next = pendingActionAfterSavePrompt
+                        pendingActionAfterSavePrompt = nil
+                        next?()
+                    }
+                }
+                Button("Ignorer les modifications", role: .destructive) {
+                    hasUnsavedChanges = false
+                    let next = pendingActionAfterSavePrompt
+                    pendingActionAfterSavePrompt = nil
+                    next?()
+                }
+                Button("Annuler", role: .cancel) {
+                    pendingActionAfterSavePrompt = nil
+                }
+            } message: {
+                Text("Le projet contient des changements non enregistrés. Veux-tu les sauvegarder avant de continuer ?")
+            }
             .alert("M6ra1Project", isPresented: alertBinding) {
                 Button("OK", role: .cancel) { alertMessage = nil }
             } message: {
@@ -163,9 +253,22 @@ struct M6ra1ProjectApp: App {
         }
         .commands {
             CommandMenu("M6ra1Project") {
-                Button("Nouveau projet") { createNewProject() }
-                Button("Ouvrir un projet…") { openProjectPanel() }
-                Button("Charger l'exemple Alpha") { loadSampleProject() }
+                Button("Nouveau projet") { confirmDiscardIfNeeded { presentNewProjectSheet() } }
+                Button("Ouvrir un projet…") { confirmDiscardIfNeeded { openProjectPanel() } }
+                Button("Charger l'exemple Alpha") { confirmDiscardIfNeeded { loadSampleProject() } }
+
+                Divider()
+
+                Button("Enregistrer") { _ = saveProject(forceSaveAs: false) }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .disabled(project == nil)
+
+                Button("Enregistrer sous…") { _ = saveProject(forceSaveAs: true) }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                    .disabled(project == nil)
+
+                Button("Exporter MS Project (.xml)") { exportMSPDIXML() }
+                    .disabled(project == nil)
 
                 Divider()
 
@@ -199,6 +302,21 @@ struct M6ra1ProjectApp: App {
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(selectedTaskBinding == nil)
 
+                Button("Modifier la ressource sélectionnée…") {
+                    openSelectedResourceEditor()
+                }
+                .disabled(selectedResourceBinding == nil)
+
+                Button("Niveler tout") {
+                    handleAction("Niveler tout")
+                }
+                .disabled(project == nil)
+
+                Button("Effacer le nivelage") {
+                    handleAction("Effacer nivelage")
+                }
+                .disabled(project == nil)
+
                 Button("Informations sur le projet…") {
                     showProjectInfoModal = true
                 }
@@ -231,29 +349,60 @@ struct M6ra1ProjectApp: App {
         }
     }
 
+    private var newProjectDialog: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Nouveau projet")
+                .font(.title3.bold())
+
+            Form {
+                TextField("Nom du projet", text: $draftProjectTitle)
+                DatePicker(
+                    "Date de début",
+                    selection: $draftProjectStartDate,
+                    displayedComponents: [.date]
+                )
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button("Annuler") {
+                    showNewProjectSheet = false
+                }
+                Button("Créer") {
+                    createNewProject(title: draftProjectTitle, startDate: draftProjectStartDate)
+                    showNewProjectSheet = false
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(22)
+        .frame(width: 420, height: 250)
+    }
+
     private var startupChoiceView: some View {
         VStack(spacing: 18) {
             Text("Bienvenue dans M6ra1Project")
                 .font(.title2.bold())
 
-            Text("Choisis comment démarrer : créer un nouveau projet, ouvrir un fichier MSPDI/JSON ou charger l'exemple Alpha.")
+            Text("Choisis comment démarrer : créer un nouveau projet avec sa date de début, ouvrir un fichier MSPDI/JSON ou charger l'exemple Alpha.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 460)
+                .frame(maxWidth: 480)
 
             HStack(spacing: 12) {
                 Button("Nouveau projet") {
-                    createNewProject()
+                    confirmDiscardIfNeeded { presentNewProjectSheet() }
                 }
                 .buttonStyle(LiquidGlassPillButtonStyle(isActive: true))
 
                 Button("Ouvrir un projet existant…") {
-                    openProjectPanel()
+                    confirmDiscardIfNeeded { openProjectPanel() }
                 }
                 .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
 
                 Button("Charger l'exemple Alpha") {
-                    loadSampleProject()
+                    confirmDiscardIfNeeded { loadSampleProject() }
                 }
                 .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
             }
@@ -271,7 +420,11 @@ struct M6ra1ProjectApp: App {
             case .gantt:
                 GanttWorkspaceView(project: projectBinding, selectedTaskID: $selectedTaskID)
             case .reseau:
-                PertNetworkView(project: currentProject, selectedTaskID: $selectedTaskID)
+                PertNetworkView(
+                    project: currentProject,
+                    selectedTaskID: $selectedTaskID,
+                    zoomPercent: $zoomPercent
+                )
             case .calendrier:
                 ProjectCalendarView(project: projectBinding, selectedTaskID: $selectedTaskID)
             case .chronologie:
@@ -284,7 +437,9 @@ struct M6ra1ProjectApp: App {
                     rows: matrix.rows,
                     periodLabels: matrix.periodLabels
                 ) { resourceID in
+                    selectedResourceID = resourceID
                     selectedTaskID = currentProject.assignments.first(where: { $0.resourceId == resourceID })?.taskId
+                    showResourceInfoModal = true
                 }
             case .utilisation:
                 ResourceUsageMockupView(resources: currentProject.resources)
@@ -315,11 +470,52 @@ struct M6ra1ProjectApp: App {
         }
     }
 
-    private func createNewProject() {
+    private func syncRibbonTab(for newRoute: AppRoute) {
+        switch newRoute {
+        case .gantt, .reseau, .calendrier, .chronologie, .suivi:
+            selectedTab = .tache
+        case .equipe, .ressources, .utilisation, .couts:
+            selectedTab = .ressource
+        case .rapports, .tableaux:
+            selectedTab = .rapport
+        case .parametres:
+            selectedTab = .fichier
+        }
+    }
+
+    private func presentNewProjectSheet() {
+        draftProjectTitle = "Nouveau projet"
+        draftProjectStartDate = Calendar.current.startOfDay(for: Date())
+        showNewProjectSheet = true
+    }
+
+    private func openSelectedResourceEditor() {
+        guard let current = project, !current.resources.isEmpty else {
+            alertMessage = "Ajoute d'abord une ressource pour modifier ses propriétés."
+            return
+        }
+        if selectedResourceID == nil || !current.resources.contains(where: { $0.id == selectedResourceID }) {
+            selectedResourceID = current.resources.first?.id
+        }
+        showResourceInfoModal = true
+    }
+
+    private func confirmDiscardIfNeeded(proceed: @escaping () -> Void) {
+        guard hasUnsavedChanges else {
+            proceed()
+            return
+        }
+        pendingActionAfterSavePrompt = proceed
+        showUnsavedDialog = true
+    }
+
+    private func createNewProject(title: String, startDate: Date) {
         undoStore.clear()
+        currentProjectURL = nil
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         var newProj = ProjectModel(
-            title: "Nouveau projet",
-            startDate: Date(),
+            title: cleanTitle.isEmpty ? "Nouveau projet" : cleanTitle,
+            startDate: Calendar.current.startOfDay(for: startDate),
             tasks: [],
             dependencies: [],
             resources: [],
@@ -329,18 +525,25 @@ struct M6ra1ProjectApp: App {
         )
         ScheduleEngine.recalculate(project: &newProj)
         project = newProj
+        hasUnsavedChanges = false
         selectedTaskID = nil
+        selectedResourceID = nil
         route = .gantt
+        selectedTab = .tache
     }
 
     private func loadSampleProject() {
         undoStore.clear()
+        currentProjectURL = nil
         var sample = SampleProjectFactory.makeProjectAlpha()
         sample.currencyCode = currencyCode
         ScheduleEngine.recalculate(project: &sample)
         project = sample
+        hasUnsavedChanges = false
         selectedTaskID = sample.tasks.first?.id
+        selectedResourceID = sample.resources.first?.id
         route = .gantt
+        selectedTab = .tache
     }
 
     private func openProjectPanel() {
@@ -354,18 +557,73 @@ struct M6ra1ProjectApp: App {
 
         do {
             let data = try Data(contentsOf: url)
-            var imported = try MSPDIImporter.importProject(from: data)
+            var imported: ProjectModel
+
+            if url.pathExtension.lowercased() == "json" {
+                imported = try ProjectPersistenceService.decodeNativeProject(from: data)
+            } else {
+                imported = try MSPDIImporter.importProject(from: data)
+            }
+
             if imported.currencyCode.isEmpty {
                 imported.currencyCode = currencyCode
             }
             ScheduleEngine.recalculate(project: &imported)
             undoStore.clear()
+            currentProjectURL = url
             project = imported
+            hasUnsavedChanges = false
             currencyCode = imported.currencyCode
             selectedTaskID = imported.tasks.first?.id
+            selectedResourceID = imported.resources.first?.id
             route = .gantt
+            selectedTab = .tache
         } catch {
             alertMessage = "Impossible d'ouvrir le projet : \(error.localizedDescription)"
+        }
+    }
+
+    @discardableResult
+    private func saveProject(forceSaveAs: Bool) -> Bool {
+        guard let current = project else { return false }
+
+        do {
+            let data = try ProjectPersistenceService.encodeNativeProject(current)
+            if !forceSaveAs,
+               let existingURL = currentProjectURL,
+               existingURL.pathExtension.lowercased() == "json" {
+                try data.write(to: existingURL, options: .atomic)
+                hasUnsavedChanges = false
+                alertMessage = "Projet enregistré : \(existingURL.lastPathComponent)"
+                return true
+            }
+
+            var didSave = false
+            saveExportPanel(
+                defaultName: "\(current.title).m6proj.json",
+                allowedTypes: [.json]
+            ) { url in
+                try data.write(to: url, options: .atomic)
+                currentProjectURL = url
+                hasUnsavedChanges = false
+                didSave = true
+            }
+            return didSave
+        } catch {
+            alertMessage = "Échec de l'enregistrement : \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func exportMSPDIXML() {
+        guard let current = project else { return }
+
+        saveExportPanel(
+            defaultName: "\(current.title).xml",
+            allowedTypes: [.xml]
+        ) { url in
+            let data = try ProjectPersistenceService.exportMSPDIXMLData(for: current)
+            try data.write(to: url, options: .atomic)
         }
     }
 
@@ -447,8 +705,27 @@ struct M6ra1ProjectApp: App {
                 hourlyRate: 0
             )
             current.resources.append(resource)
+            selectedResourceID = resource.id
             project = current
+            hasUnsavedChanges = true
             alertMessage = "Ressource ajoutée : \(resource.name)."
+
+        case "Supprimer ressource":
+            let targetID = selectedResourceID ?? current.resources.first?.id
+            guard let resourceID = targetID,
+                  let idx = current.resources.firstIndex(where: { $0.id == resourceID }) else {
+                alertMessage = "Aucune ressource à supprimer."
+                return
+            }
+            undoStore.push(current)
+            let removed = current.resources.remove(at: idx)
+            current.assignments.removeAll { $0.resourceId == resourceID }
+            selectedResourceID = current.resources.indices.contains(idx)
+                ? current.resources[idx].id
+                : current.resources.last?.id
+            project = current
+            hasUnsavedChanges = true
+            alertMessage = "Ressource supprimée : \(removed.name)."
 
         case "Lier":
             guard let selectedID = selectedTaskID,
@@ -487,9 +764,23 @@ struct M6ra1ProjectApp: App {
             refreshOutlineNumbers(&current)
             recalculateAndCommit(&current)
 
-        case "Planif. auto", "Niveler tout":
+        case "Planif. auto":
             undoStore.push(current)
             recalculateAndCommit(&current)
+
+        case "Niveler tout":
+            undoStore.push(current)
+            let report = ResourceLevelingEngine.levelAll(project: &current)
+            project = current
+            hasUnsavedChanges = true
+            alertMessage = "Nivelage terminé : \(report.shiftedTasksCount) tâche(s) décalée(s), \(report.overloadedResourcesCount) ressource(s) encore en surcharge."
+
+        case "Effacer nivelage":
+            undoStore.push(current)
+            ResourceLevelingEngine.clearLevelingDelays(project: &current)
+            project = current
+            hasUnsavedChanges = true
+            alertMessage = "Retards de nivelage effacés et planning recalculé."
 
         case "Référence":
             undoStore.push(current)
@@ -503,12 +794,15 @@ struct M6ra1ProjectApp: App {
                 )
             }
             project = current
+            hasUnsavedChanges = true
             alertMessage = "Ligne de base enregistrée sur \(current.tasks.count) tâche(s)."
 
         case "Annuler ⌘Z":
             guard let previous = undoStore.pop() else { return }
             project = previous
+            hasUnsavedChanges = true
             selectedTaskID = previous.tasks.first?.id
+            selectedResourceID = previous.resources.first?.id
 
         case "Exporter PDF":
             let metrics = EarnedValueEngine.compute(project: current, asOf: Date())
@@ -546,6 +840,7 @@ struct M6ra1ProjectApp: App {
     private func recalculateAndCommit(_ current: inout ProjectModel) {
         ScheduleEngine.recalculate(project: &current)
         project = current
+        hasUnsavedChanges = true
     }
 
     private func refreshOutlineNumbers(_ current: inout ProjectModel) {

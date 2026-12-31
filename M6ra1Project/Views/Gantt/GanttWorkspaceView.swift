@@ -14,12 +14,35 @@ struct GanttWorkspaceView: View {
     var onDeleteTask: ((UUID) -> Void)? = nil
 
     @State private var dayWidth: CGFloat = 28
+    @State private var collapsedSummaryIDs: Set<UUID> = []
     private let ganttRowHeight: CGFloat = 34
     private let tableWidth: CGFloat = 340
 
     private var selectedTask: TaskItem? {
         guard let id = selectedTaskID else { return project.tasks.first }
         return project.tasks.first(where: { $0.id == id })
+    }
+
+    private var visibleTasks: [(index: Int, task: TaskItem)] {
+        var result: [(index: Int, task: TaskItem)] = []
+        var collapsedStack: [(level: Int, id: UUID)] = []
+
+        for (index, task) in project.tasks.enumerated() {
+            while let top = collapsedStack.last, task.level <= top.level {
+                collapsedStack.removeLast()
+            }
+
+            let isHidden = !collapsedStack.isEmpty
+            if !isHidden {
+                result.append((index: index, task: task))
+            }
+
+            if isSummaryTask(at: index) && collapsedSummaryIDs.contains(task.id) {
+                collapsedStack.append((level: task.level, id: task.id))
+            }
+        }
+
+        return result
     }
 
     var body: some View {
@@ -41,15 +64,42 @@ struct GanttWorkspaceView: View {
         .background(p.surfaceBg)
     }
 
+    private func isSummaryTask(at index: Int) -> Bool {
+        let task = project.tasks[index]
+        if task.isSummary { return true }
+        let nextIndex = index + 1
+        guard project.tasks.indices.contains(nextIndex) else { return false }
+        return project.tasks[nextIndex].level > task.level
+    }
+
+    private func toggleCollapse(for taskID: UUID) {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            if collapsedSummaryIDs.contains(taskID) {
+                collapsedSummaryIDs.remove(taskID)
+            } else {
+                collapsedSummaryIDs.insert(taskID)
+            }
+        }
+    }
+
     private func workspaceHeader(palette p: M6Palette) -> some View {
         HStack(spacing: 12) {
             Text("Diagramme de Gantt")
                 .font(.headline)
                 .foregroundStyle(p.textPrimary)
 
-            Text("\(project.tasks.count) tâche(s)")
+            Text("\(visibleTasks.count) / \(project.tasks.count) tâche(s)")
                 .font(.caption)
                 .foregroundStyle(p.textSecondary)
+
+            if !collapsedSummaryIDs.isEmpty {
+                Button("Tout déplier") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        collapsedSummaryIDs.removeAll()
+                    }
+                }
+                .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
+            }
 
             Spacer()
 
@@ -72,6 +122,7 @@ struct GanttWorkspaceView: View {
         let bounds = timelineBounds()
         let totalDays = max(14, bounds.totalDays)
         let timelineWidth = CGFloat(totalDays) * dayWidth
+        let rows = visibleTasks
 
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -98,40 +149,69 @@ struct GanttWorkspaceView: View {
 
             ScrollView(.vertical, showsIndicators: true) {
                 HStack(alignment: .top, spacing: 0) {
-                    wbsColumn(palette: p)
+                    wbsColumn(rows: rows, palette: p)
                         .frame(width: tableWidth)
 
                     Divider().overlay(p.border)
 
                     ScrollView(.horizontal, showsIndicators: true) {
-                        ganttCanvas(startDate: bounds.startDate, totalDays: totalDays, width: timelineWidth, palette: p)
+                        ganttCanvas(rows: rows, startDate: bounds.startDate, totalDays: totalDays, width: timelineWidth, palette: p)
                     }
                 }
             }
         }
     }
 
-    private func wbsColumn(palette p: M6Palette) -> some View {
+    private func wbsColumn(rows: [(index: Int, task: TaskItem)], palette p: M6Palette) -> some View {
         LazyVStack(spacing: 0) {
-            ForEach(Array(project.tasks.enumerated()), id: \.element.id) { index, task in
+            ForEach(rows, id: \.task.id) { item in
+                let index = item.index
+                let task = item.task
                 let isSelected = task.id == selectedTaskID
+                let isSummary = isSummaryTask(at: index)
+                let isCollapsed = collapsedSummaryIDs.contains(task.id)
+                let indentDepth = max(0, task.level - 1)
+                let indentWidth = CGFloat(indentDepth) * 14
 
                 HStack(spacing: 8) {
                     Text(task.outlineNumber.isEmpty ? "\(index + 1)" : task.outlineNumber)
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(p.textSecondary)
+                        .foregroundStyle(isSummary ? p.textPrimary : p.textSecondary)
                         .frame(width: 34, alignment: .leading)
 
-                    Text(task.name)
-                        .font(.callout.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(1)
-                        .padding(.leading, CGFloat(max(0, task.level - 1)) * 12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 5) {
+                        if isSummary {
+                            Button {
+                                toggleCollapse(for: task.id)
+                            } label: {
+                                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(p.accentBlue)
+                                    .frame(width: 16, height: 18)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else if indentDepth > 0 {
+                            Image(systemName: "arrow.turn.down.right")
+                                .font(.caption2)
+                                .foregroundStyle(p.textSecondary.opacity(0.7))
+                        }
+
+                        Text(task.name)
+                            .font(
+                                isSummary
+                                    ? .callout.weight(.semibold)
+                                    : (isSelected ? .callout.weight(.medium) : .callout.weight(.regular))
+                            )
+                            .foregroundStyle(isSummary ? p.textPrimary : p.textPrimary.opacity(0.92))
+                            .lineLimit(1)
+                    }
+                    .padding(.leading, indentWidth)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     Text(task.durationDays == 0 ? "Jalon" : "\(task.durationDays) j")
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(p.textSecondary)
+                        .foregroundStyle(isSummary ? p.textPrimary.opacity(0.85) : p.textSecondary)
                         .frame(width: 56, alignment: .trailing)
                 }
                 .padding(.horizontal, 10)
@@ -139,14 +219,26 @@ struct GanttWorkspaceView: View {
                 .background(
                     isSelected
                         ? p.accentBlue.opacity(0.24)
-                        : (index.isMultiple(of: 2) ? Color.clear : p.elevatedBg.opacity(0.28))
+                        : (isSummary ? p.elevatedBg.opacity(0.55) : (index.isMultiple(of: 2) ? Color.clear : p.elevatedBg.opacity(0.22)))
                 )
+                .overlay(alignment: .leading) {
+                    if isSummary {
+                        Rectangle()
+                            .fill(p.accentBlue.opacity(0.75))
+                            .frame(width: 3)
+                    }
+                }
                 .contentShape(Rectangle())
                 .onTapGesture {
                     selectedTaskID = task.id
                 }
                 .contextMenu {
                     Button("Sélectionner") { selectedTaskID = task.id }
+                    if isSummary {
+                        Button(isCollapsed ? "Déplier les sous-tâches" : "Replier les sous-tâches") {
+                            toggleCollapse(for: task.id)
+                        }
+                    }
                     if let onDeleteTask {
                         Divider()
                         Button("Supprimer la tâche", role: .destructive) {
@@ -188,29 +280,30 @@ struct GanttWorkspaceView: View {
     }
 
     private func ganttCanvas(
+        rows: [(index: Int, task: TaskItem)],
         startDate: Date,
         totalDays: Int,
         width: CGFloat,
         palette p: M6Palette
     ) -> some View {
         let cal = Calendar.current
-        let totalHeight = CGFloat(project.tasks.count) * ganttRowHeight
+        let totalHeight = CGFloat(rows.count) * ganttRowHeight
 
-        let indexByID: [UUID: Int] = Dictionary(
-            uniqueKeysWithValues: project.tasks.enumerated().map { ($0.element.id, $0.offset) }
+        let visibleRowByID: [UUID: Int] = Dictionary(
+            uniqueKeysWithValues: rows.enumerated().map { ($0.element.task.id, $0.offset) }
         )
 
-        func barRect(for task: TaskItem, rowIndex: Int) -> CGRect {
+        func barRect(for task: TaskItem, taskIndex: Int, visibleRowIndex: Int) -> CGRect {
             let startOffset = max(0, cal.dateComponents([.day], from: startDate, to: task.startDate).day ?? 0)
             let spanDays = max(1, task.durationDays)
             let x = CGFloat(startOffset) * dayWidth + 2
             let w = task.durationDays == 0 ? 14 : max(16, CGFloat(spanDays) * dayWidth - 4)
-            let y = CGFloat(rowIndex) * ganttRowHeight + (ganttRowHeight - 18) / 2
-            return CGRect(x: x, y: y, width: w, height: 18)
+            let h: CGFloat = isSummaryTask(at: taskIndex) ? 12 : 18
+            let y = CGFloat(visibleRowIndex) * ganttRowHeight + (ganttRowHeight - h) / 2
+            return CGRect(x: x, y: y, width: w, height: h)
         }
 
         return ZStack(alignment: .topLeading) {
-            // Grille verticale continue
             HStack(spacing: 0) {
                 ForEach(0..<totalDays, id: \.self) { _ in
                     Rectangle()
@@ -224,16 +317,20 @@ struct GanttWorkspaceView: View {
                 }
             }
 
-            // Surbrillance de ligne sélectionnée + séparateurs horizontaux
             VStack(spacing: 0) {
-                ForEach(Array(project.tasks.enumerated()), id: \.element.id) { index, task in
-                    let isSelected = task.id == selectedTaskID
+                ForEach(rows, id: \.task.id) { item in
+                    let isSelected = item.task.id == selectedTaskID
+                    let isSummary = isSummaryTask(at: item.index)
                     Rectangle()
-                        .fill(isSelected ? p.accentBlue.opacity(0.12) : Color.clear)
+                        .fill(
+                            isSelected
+                                ? p.accentBlue.opacity(0.14)
+                                : (isSummary ? p.elevatedBg.opacity(0.30) : Color.clear)
+                        )
                         .frame(width: width, height: ganttRowHeight)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            selectedTaskID = task.id
+                            selectedTaskID = item.task.id
                         }
                         .overlay(alignment: .bottom) {
                             Rectangle()
@@ -243,19 +340,20 @@ struct GanttWorkspaceView: View {
                 }
             }
 
-            // Liaisons (dépendances) dessinées au-dessus de la grille
             Canvas { context, _ in
                 let linkColor = p.textSecondary.opacity(0.85)
                 for dep in project.dependencies {
-                    guard let predIdx = indexByID[dep.predecessorId],
-                          let succIdx = indexByID[dep.successorId],
-                          project.tasks.indices.contains(predIdx),
-                          project.tasks.indices.contains(succIdx) else {
+                    guard let predRow = visibleRowByID[dep.predecessorId],
+                          let succRow = visibleRowByID[dep.successorId],
+                          rows.indices.contains(predRow),
+                          rows.indices.contains(succRow) else {
                         continue
                     }
 
-                    let predRect = barRect(for: project.tasks[predIdx], rowIndex: predIdx)
-                    let succRect = barRect(for: project.tasks[succIdx], rowIndex: succIdx)
+                    let predItem = rows[predRow]
+                    let succItem = rows[succRow]
+                    let predRect = barRect(for: predItem.task, taskIndex: predItem.index, visibleRowIndex: predRow)
+                    let succRect = barRect(for: succItem.task, taskIndex: succItem.index, visibleRowIndex: succRow)
 
                     let startPt = CGPoint(x: predRect.maxX, y: predRect.midY)
                     let endPt = CGPoint(x: succRect.minX, y: succRect.midY)
@@ -269,7 +367,6 @@ struct GanttWorkspaceView: View {
 
                     context.stroke(path, with: .color(linkColor), lineWidth: 1.5)
 
-                    // Petite flèche vers le successeur
                     var arrow = Path()
                     arrow.move(to: endPt)
                     arrow.addLine(to: CGPoint(x: endPt.x - 5, y: endPt.y - 4))
@@ -280,11 +377,15 @@ struct GanttWorkspaceView: View {
             }
             .allowsHitTesting(false)
 
-            // Barres et jalons (toujours visibles même quand sélectionnés)
-            ForEach(Array(project.tasks.enumerated()), id: \.element.id) { index, task in
+            ForEach(Array(rows.enumerated()), id: \.element.task.id) { rowIndex, item in
+                let index = item.index
+                let task = item.task
                 let isSelected = task.id == selectedTaskID
-                let rect = barRect(for: task, rowIndex: index)
-                let baseColor = task.isCritical ? p.criticalRed : p.accentBlue
+                let isSummary = isSummaryTask(at: index)
+                let rect = barRect(for: task, taskIndex: index, visibleRowIndex: rowIndex)
+                let baseColor = isSummary
+                    ? p.textPrimary.opacity(0.75)
+                    : (task.isCritical ? p.criticalRed : p.accentBlue)
 
                 Group {
                     if task.durationDays == 0 {
@@ -298,6 +399,27 @@ struct GanttWorkspaceView: View {
                                     .rotationEffect(.degrees(45))
                             )
                             .position(x: rect.midX, y: rect.midY)
+                    } else if isSummary {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(baseColor)
+                            HStack {
+                                TriangleCap()
+                                    .fill(baseColor)
+                                    .frame(width: 7, height: rect.height + 4)
+                                Spacer()
+                                TriangleCap()
+                                    .fill(baseColor)
+                                    .rotationEffect(.degrees(180))
+                                    .frame(width: 7, height: rect.height + 4)
+                            }
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .stroke(Color.white.opacity(isSelected ? 0.95 : 0), lineWidth: 1.5)
+                        )
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
                     } else {
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(baseColor)
@@ -319,7 +441,7 @@ struct GanttWorkspaceView: View {
 
     private func legendAndInspector(palette p: M6Palette) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Rouge : chemin critique · Bleu : tâche avec marge · Violet : jalon")
+            Text("Rouge : chemin critique · Bleu : sous-tâche / tâche · Gris foncé : récapitulative · Violet : jalon")
                 .font(.caption2)
                 .foregroundStyle(p.textSecondary)
 
@@ -365,5 +487,16 @@ struct GanttWorkspaceView: View {
         let start = cal.startOfDay(for: minStart)
         let days = max(21, (cal.dateComponents([.day], from: start, to: maxEnd).day ?? 21) + 7)
         return (start, days)
+    }
+}
+
+private struct TriangleCap: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
