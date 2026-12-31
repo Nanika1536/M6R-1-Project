@@ -9,11 +9,14 @@ struct ScheduleTaskInput: Identifiable, Hashable {
     let id: UUID
     var name: String
     var durationHours: Double
-    var calendarID: UUID?
+    var calendarID: UUID? = nil
+    var resourceCalendarIDs: [UUID] = []
     var isSummary: Bool = false
     var isManual: Bool = false
     var manualStart: Date? = nil
     var manualFinish: Date? = nil
+    var constraintType: TaskConstraintType = .asSoonAsPossible
+    var constraintDate: Date? = nil
     var predecessors: [TaskDependency] = []
 
     static func == (lhs: ScheduleTaskInput, rhs: ScheduleTaskInput) -> Bool {
@@ -21,10 +24,13 @@ struct ScheduleTaskInput: Identifiable, Hashable {
         lhs.name == rhs.name &&
         lhs.durationHours == rhs.durationHours &&
         lhs.calendarID == rhs.calendarID &&
+        lhs.resourceCalendarIDs == rhs.resourceCalendarIDs &&
         lhs.isSummary == rhs.isSummary &&
         lhs.isManual == rhs.isManual &&
         lhs.manualStart == rhs.manualStart &&
-        lhs.manualFinish == rhs.manualFinish
+        lhs.manualFinish == rhs.manualFinish &&
+        lhs.constraintType == rhs.constraintType &&
+        lhs.constraintDate == rhs.constraintDate
     }
 
     func hash(into hasher: inout Hasher) {
@@ -32,10 +38,13 @@ struct ScheduleTaskInput: Identifiable, Hashable {
         hasher.combine(name)
         hasher.combine(durationHours)
         hasher.combine(calendarID)
+        hasher.combine(resourceCalendarIDs)
         hasher.combine(isSummary)
         hasher.combine(isManual)
         hasher.combine(manualStart)
         hasher.combine(manualFinish)
+        hasher.combine(constraintType)
+        hasher.combine(constraintDate)
     }
 }
 
@@ -81,16 +90,22 @@ enum ScheduleEngine {
         var earlyStartMap: [UUID: Date] = [:]
         var earlyFinishMap: [UUID: Date] = [:]
 
+        // Passe avant (Forward pass)
         for taskID in orderedIDs {
             guard let task = taskByID[taskID] else { continue }
-            let cal = task.calendarID.flatMap { calendarByID[$0] } ?? defaultCalendar
+            let effectiveCals = effectiveCalendars(
+                for: task,
+                calendarByID: calendarByID,
+                defaultCalendar: defaultCalendar
+            )
+            let primaryCal = effectiveCals[0]
 
             if task.isManual, let mStart = task.manualStart {
-                let start = snapToWorkingTime(date: mStart, projectCalendar: cal, calendar: calendar)
+                let start = snapToAllCalendars(date: mStart, calendars: effectiveCals, calendar: calendar)
                 let finish = task.manualFinish ?? addWorkingHours(
                     from: start,
                     hours: task.durationHours,
-                    projectCalendar: cal,
+                    projectCalendar: primaryCal,
                     calendar: calendar
                 )
                 earlyStartMap[taskID] = start
@@ -98,15 +113,18 @@ enum ScheduleEngine {
                 continue
             }
 
-            var candidateStart = snapToWorkingTime(date: projectStart, projectCalendar: cal, calendar: calendar)
+            var candidateStart = snapToAllCalendars(
+                date: projectStart,
+                calendars: effectiveCals,
+                calendar: calendar
+            )
 
             for dep in task.predecessors {
                 let predID = dep.predecessorId
                 guard let predStart = earlyStartMap[predID],
                       let predFinish = earlyFinishMap[predID] else { continue }
 
-                let lagHours = Double(dep.lagHours)
-                let lagSeconds = TimeInterval(lagHours * 3600.0)
+                let lagSeconds = TimeInterval(dep.effectiveLagHours * 3600.0)
                 let requiredDate: Date
 
                 switch dep.type {
@@ -119,7 +137,7 @@ enum ScheduleEngine {
                     requiredDate = subtractWorkingHours(
                         from: targetFinish,
                         hours: task.durationHours,
-                        projectCalendar: cal,
+                        projectCalendar: primaryCal,
                         calendar: calendar
                     )
                 case .startToFinish:
@@ -127,29 +145,43 @@ enum ScheduleEngine {
                     requiredDate = subtractWorkingHours(
                         from: targetFinish,
                         hours: task.durationHours,
-                        projectCalendar: cal,
+                        projectCalendar: primaryCal,
                         calendar: calendar
                     )
                 }
 
-                let snapped = snapToWorkingTime(date: requiredDate, projectCalendar: cal, calendar: calendar)
+                let snapped = snapToAllCalendars(
+                    date: requiredDate,
+                    calendars: effectiveCals,
+                    calendar: calendar
+                )
                 if snapped > candidateStart {
                     candidateStart = snapped
                 }
             }
 
-            let finish = addWorkingHours(
+            var finish = addWorkingHours(
                 from: candidateStart,
                 hours: task.durationHours,
-                projectCalendar: cal,
+                projectCalendar: primaryCal,
                 calendar: calendar
             )
+
+            applyForwardConstraint(
+                task: task,
+                calendars: effectiveCals,
+                calendar: calendar,
+                start: &candidateStart,
+                finish: &finish
+            )
+
             earlyStartMap[taskID] = candidateStart
-            earlyFinishMap[taskID] = finish
+            earlyFinishMap[taskID] = max(candidateStart, finish)
         }
 
         let projectFinish = earlyFinishMap.values.max() ?? projectStart
 
+        // Successeurs
         var successors: [UUID: [(successorID: UUID, dep: TaskDependency)]] = [:]
         for task in tasks {
             for dep in task.predecessors {
@@ -160,9 +192,15 @@ enum ScheduleEngine {
         var lateStartMap: [UUID: Date] = [:]
         var lateFinishMap: [UUID: Date] = [:]
 
+        // Passe arrière (Backward pass)
         for taskID in orderedIDs.reversed() {
             guard let task = taskByID[taskID] else { continue }
-            let cal = task.calendarID.flatMap { calendarByID[$0] } ?? defaultCalendar
+            let effectiveCals = effectiveCalendars(
+                for: task,
+                calendarByID: calendarByID,
+                defaultCalendar: defaultCalendar
+            )
+            let primaryCal = effectiveCals[0]
 
             let succs = successors[taskID] ?? []
             var candidateFinish = projectFinish
@@ -173,8 +211,7 @@ enum ScheduleEngine {
                     guard let succLS = lateStartMap[succID],
                           let succLF = lateFinishMap[succID] else { continue }
 
-                    let lagHours = Double(dep.lagHours)
-                    let lagSeconds = TimeInterval(lagHours * 3600.0)
+                    let lagSeconds = TimeInterval(dep.effectiveLagHours * 3600.0)
                     let allowedFinish: Date
 
                     switch dep.type {
@@ -185,7 +222,7 @@ enum ScheduleEngine {
                         allowedFinish = addWorkingHours(
                             from: allowedStart,
                             hours: task.durationHours,
-                            projectCalendar: cal,
+                            projectCalendar: primaryCal,
                             calendar: calendar
                         )
                     case .finishToFinish:
@@ -195,7 +232,7 @@ enum ScheduleEngine {
                         allowedFinish = addWorkingHours(
                             from: allowedStart,
                             hours: task.durationHours,
-                            projectCalendar: cal,
+                            projectCalendar: primaryCal,
                             calendar: calendar
                         )
                     }
@@ -209,10 +246,14 @@ enum ScheduleEngine {
                 }
             }
 
+            if task.constraintType == .mustFinishOn, let cDate = task.constraintDate {
+                candidateFinish = min(candidateFinish, cDate)
+            }
+
             let lateStart = subtractWorkingHours(
                 from: candidateFinish,
                 hours: task.durationHours,
-                projectCalendar: cal,
+                projectCalendar: primaryCal,
                 calendar: calendar
             )
             lateFinishMap[taskID] = candidateFinish
@@ -359,6 +400,89 @@ enum ScheduleEngine {
         return cursor
     }
 
+    private static func effectiveCalendars(
+        for task: ScheduleTaskInput,
+        calendarByID: [UUID: ProjectCalendar],
+        defaultCalendar: ProjectCalendar
+    ) -> [ProjectCalendar] {
+        var ids: [UUID] = []
+        if let taskCalID = task.calendarID { ids.append(taskCalID) }
+        ids.append(contentsOf: task.resourceCalendarIDs)
+
+        let resolved = ids.compactMap { calendarByID[$0] }
+        return resolved.isEmpty ? [defaultCalendar] : resolved
+    }
+
+    private static func isWorkingOnAllCalendars(
+        date: Date,
+        calendars: [ProjectCalendar],
+        calendar: Calendar
+    ) -> Bool {
+        calendars.allSatisfy { cal in
+            !workingWindows(for: date, projectCalendar: cal, calendar: calendar).isEmpty
+        }
+    }
+
+    private static func snapToAllCalendars(
+        date: Date,
+        calendars: [ProjectCalendar],
+        calendar: Calendar
+    ) -> Date {
+        var cursor = date
+        for _ in 0..<3650 {
+            let snappedPerCal = calendars.map {
+                snapToWorkingTime(date: cursor, projectCalendar: $0, calendar: calendar)
+            }
+            let maxSnap = snappedPerCal.max() ?? cursor
+            if maxSnap == cursor && isWorkingOnAllCalendars(date: cursor, calendars: calendars, calendar: calendar) {
+                return cursor
+            }
+            cursor = maxSnap
+            if isWorkingOnAllCalendars(date: cursor, calendars: calendars, calendar: calendar) {
+                return cursor
+            }
+            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: cursor)) else { break }
+            cursor = nextDay
+        }
+        return cursor
+    }
+
+    private static func applyForwardConstraint(
+        task: ScheduleTaskInput,
+        calendars: [ProjectCalendar],
+        calendar: Calendar,
+        start: inout Date,
+        finish: inout Date
+    ) {
+        guard let cDate = task.constraintDate else { return }
+        let snappedDate = snapToAllCalendars(date: cDate, calendars: calendars, calendar: calendar)
+
+        switch task.constraintType {
+        case .asSoonAsPossible:
+            break
+        case .startNoEarlierThan, .mustStartOn:
+            if snappedDate > start {
+                start = snappedDate
+                finish = addWorkingHours(
+                    from: start,
+                    hours: task.durationHours,
+                    projectCalendar: calendars[0],
+                    calendar: calendar
+                )
+            }
+        case .mustFinishOn:
+            if finish > snappedDate {
+                finish = snappedDate
+                start = subtractWorkingHours(
+                    from: finish,
+                    hours: task.durationHours,
+                    projectCalendar: calendars[0],
+                    calendar: calendar
+                )
+            }
+        }
+    }
+
     private static func topologicalSort(tasks: [ScheduleTaskInput]) -> ([UUID], Bool) {
         let taskIDs = tasks.map(\.id)
         let idSet = Set(taskIDs)
@@ -396,24 +520,30 @@ enum ScheduleEngine {
         return (order, hasCycle)
     }
 }
-enum ProjectScheduleBridge {
-    static func recalculate(_ project: inout ProjectModel) {
+
+extension ScheduleEngine {
+    static func recalculate(project: inout ProjectModel) {
+        let hoursPerDay = max(1.0, project.calendar.hoursPerDay)
+
         let inputs: [ScheduleTaskInput] = project.tasks.map { task in
             let deps = project.dependencies.filter { $0.successorId == task.id }
             return ScheduleTaskInput(
                 id: task.id,
                 name: task.name,
-                durationHours: Double(task.durationDays) * 8.0,
+                durationHours: Double(task.durationDays) * hoursPerDay,
                 calendarID: nil,
-                isSummary: false,
+                resourceCalendarIDs: [],
+                isSummary: task.isSummary,
                 isManual: task.schedulingMode == .manual,
                 manualStart: task.startDate,
                 manualFinish: task.endDate,
+                constraintType: task.constraintType,
+                constraintDate: task.constraintDate,
                 predecessors: deps
             )
         }
 
-        let result = ScheduleEngine.recalculate(
+        let result = recalculate(
             projectStart: project.startDate,
             tasks: inputs,
             calendars: [ProjectCalendar()]
@@ -424,6 +554,12 @@ enum ProjectScheduleBridge {
             if let res = result.tasks[taskID] {
                 project.tasks[index].startDate = res.earlyStart
                 project.tasks[index].endDate = res.earlyFinish
+                project.tasks[index].earlyStart = res.earlyStart
+                project.tasks[index].earlyFinish = res.earlyFinish
+                project.tasks[index].lateStart = res.lateStart
+                project.tasks[index].lateFinish = res.lateFinish
+                project.tasks[index].totalSlackDays = Int((res.totalSlackHours / hoursPerDay).rounded())
+                project.tasks[index].isCritical = res.isCritical
             }
         }
     }

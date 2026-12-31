@@ -2,6 +2,13 @@
 //  ProjectContracts.swift
 //  M6ra1Project
 //
-//  Created by M6RA1 on 28/12/2026.
-//
 
+import Foundation
+
+protocol ProjectScheduling {
+    static func recalculate(project: inout ProjectModel)
+}
+
+protocol ProjectEarnedValueComputing {
+    static func compute(project: ProjectModel, asOf statusDate: Date) -> EarnedValueMetrics
+}

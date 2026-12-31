@@ -207,7 +207,7 @@ struct GanttWorkspaceView: View {
         .pickerStyle(.segmented)
         .fixedSize(horizontal: true, vertical: false)
         .onChange(of: project.tasks[idx].schedulingMode) { _, _ in
-            ProjectScheduleBridge.recalculate(&project)
+            ScheduleEngine.recalculate(project: &project)
         }
     }
 

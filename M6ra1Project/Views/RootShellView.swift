@@ -6,12 +6,21 @@
 //
 import SwiftUI
 
+enum StartupAction {
+    case newProject
+    case openProject
+    case loadSampleProject
+}
+
 struct RootShellView: View {
     @Binding var route: AppRoute
     @Binding var showCommandPalette: Bool
     @Binding var colorSchemePreference: ColorSchemePreference
+    @Binding var currencyCode: String
     let projectTitle: String
+    let hasActiveProject: Bool
     let onToolbarAction: (String) -> Void
+    let onStartupAction: (StartupAction) -> Void
     @ViewBuilder let content: () -> AnyView
 
     @Environment(\.colorScheme) private var colorScheme
@@ -46,10 +55,18 @@ struct RootShellView: View {
             VStack(spacing: 14) {
                 // Barre supérieure
                 HStack(spacing: 14) {
-                    Text(projectTitle)
-                        .font(.headline)
-                        .foregroundStyle(Theme.inkPrimary(for: colorScheme))
-                        .lineLimit(1)
+                    HStack(spacing: 10) {
+                        Image("Logo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 26, height: 26)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                        Text(hasActiveProject ? projectTitle : "Aucun projet ouvert")
+                            .font(.headline)
+                            .foregroundStyle(Theme.inkPrimary(for: colorScheme))
+                            .lineLimit(1)
+                    }
 
                     Spacer()
 
@@ -63,6 +80,25 @@ struct RootShellView: View {
                     }
 
                     Spacer()
+
+                    Button("Nouveau") {
+                        onStartupAction(.newProject)
+                    }
+                    .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
+
+                    Button("Ouvrir") {
+                        onStartupAction(.openProject)
+                    }
+                    .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
+
+                    Menu(currencyCode) {
+                        ForEach(CurrencyCatalog.all.prefix(40)) { currency in
+                            Button("\(currency.code) — \(currency.name)") {
+                                currencyCode = currency.code
+                            }
+                        }
+                    }
+                    .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
 
                     Picker("", selection: $colorSchemePreference) {
                         ForEach(ColorSchemePreference.allCases) { pref in
@@ -90,6 +126,7 @@ struct RootShellView: View {
                                 onToolbarAction(label)
                             }
                             .buttonStyle(LiquidGlassPillButtonStyle(isActive: label == primaryActionLabel))
+                            .disabled(!hasActiveProject)
                         }
                     }
                     .padding(.vertical, 2)
@@ -118,9 +155,15 @@ struct RootShellView: View {
                     .frame(width: 215)
                     .floatingCard(radius: 22)
 
-                    content()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .floatingCard(radius: 22)
+                    if hasActiveProject {
+                        content()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .floatingCard(radius: 22)
+                    } else {
+                        StartupChoiceView(onStartupAction: onStartupAction)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .floatingCard(radius: 22)
+                    }
                 }
             }
             .padding(16)
@@ -159,5 +202,46 @@ struct RootShellView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct StartupChoiceView: View {
+    let onStartupAction: (StartupAction) -> Void
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image("Logo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            Text("Bienvenue dans M6ra1Project")
+                .font(.title2.bold())
+
+            Text("Choisis comment démarrer : créer un nouveau projet ou ouvrir un projet existant.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+
+            HStack(spacing: 12) {
+                Button("Nouveau projet") {
+                    onStartupAction(.newProject)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("Ouvrir un projet existant…") {
+                    onStartupAction(.openProject)
+                }
+                .buttonStyle(.bordered)
+
+                Button("Charger l'exemple Alpha") {
+                    onStartupAction(.loadSampleProject)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(32)
     }
 }

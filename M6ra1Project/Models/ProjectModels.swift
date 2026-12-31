@@ -149,4 +149,44 @@ struct ProjectModel: Identifiable, Codable, Equatable {
     var dependencies: [TaskDependency]
     var resources: [ResourceItem]
     var assignments: [ResourceAssignment]
+    var currencyCode: String = "EUR"
+    var exchangeRateToBase: Double = 1.0
+}
+
+struct CurrencyInfo: Identifiable, Hashable, Codable {
+    var id: String { code }
+    let code: String      // ISO 4217 (ex. "EUR", "MGA", "USD")
+    let name: String      // Libellé affiché
+    let symbol: String    // Symbole ou code court
+}
+
+enum CurrencyCatalog {
+    /// Toutes les devises ISO 4217 reconnues par macOS (suivies dans Google Finance)
+    static let all: [CurrencyInfo] = {
+        let locale = Locale(identifier: "fr_FR")
+        return Locale.Currency.isoCurrencies.map { currency in
+            let code = currency.identifier
+            let name = locale.localizedString(forCurrencyCode: code)?.capitalized ?? code
+            let formatter = NumberFormatter()
+            formatter.numberStyle = .currency
+            formatter.currencyCode = code
+            let symbol = formatter.currencySymbol ?? code
+            return CurrencyInfo(code: code, name: name, symbol: symbol)
+        }
+        .sorted { $0.code < $1.code }
+    }()
+
+    static func format(
+        amount: Double,
+        currencyCode: String,
+        exchangeRate: Double = 1.0
+    ) -> String {
+        let converted = amount * exchangeRate
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = currencyCode
+        formatter.maximumFractionDigits = (currencyCode == "JPY" || currencyCode == "MGA") ? 0 : 2
+        return formatter.string(from: NSNumber(value: converted))
+            ?? "\(String(format: "%.2f", converted)) \(currencyCode)"
+    }
 }

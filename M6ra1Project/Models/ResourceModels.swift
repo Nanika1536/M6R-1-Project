@@ -148,3 +148,4 @@ struct ResourceAllocationRow: Identifiable, Hashable, Equatable {
         loads.contains { $0.loadPercent > capacityPercent + 0.0001 }
     }
 }
+struct ResourcePeriodLoad: Identifiable, Equatable { let id: UUID; let periodLabel: String; let loadPercent: Double }
