@@ -161,19 +161,31 @@ struct CurrencyInfo: Identifiable, Hashable, Codable {
 }
 
 enum CurrencyCatalog {
-    /// Toutes les devises ISO 4217 reconnues par macOS (suivies dans Google Finance)
+    private static let priorityCodes: [String] = ["MGA", "EUR", "USD", "GBP", "CHF", "CAD", "ZAR", "MUR"]
+
+    /// Toutes les devises ISO 4217 reconnues par macOS, avec MGA et les devises clés en tête
     static let all: [CurrencyInfo] = {
         let locale = Locale(identifier: "fr_FR")
-        return Locale.Currency.isoCurrencies.map { currency in
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+
+        let items: [CurrencyInfo] = Locale.Currency.isoCurrencies.map { currency in
             let code = currency.identifier
             let name = locale.localizedString(forCurrencyCode: code)?.capitalized ?? code
-            let formatter = NumberFormatter()
-            formatter.numberStyle = .currency
             formatter.currencyCode = code
             let symbol = formatter.currencySymbol ?? code
             return CurrencyInfo(code: code, name: name, symbol: symbol)
         }
-        .sorted { $0.code < $1.code }
+
+        let byCode = Dictionary(uniqueKeysWithValues: items.map { ($0.code, $0) })
+        let prioritySet = Set(priorityCodes)
+
+        let pinned = priorityCodes.compactMap { byCode[$0] }
+        let rest = items
+            .filter { !prioritySet.contains($0.code) }
+            .sorted { $0.code < $1.code }
+
+        return pinned + rest
     }()
 
     static func format(

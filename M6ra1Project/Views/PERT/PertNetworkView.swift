@@ -13,6 +13,10 @@ struct PertNetworkView: View {
     @State private var zoomScale: CGFloat = 1.0
     @State private var criticalOnly: Bool = false
 
+    private var palette: M6Palette {
+        M6Palette.current(scheme: colorScheme)
+    }
+
     private var displayedTasks: [TaskItem] {
         criticalOnly ? project.tasks.filter(\.isCritical) : project.tasks
     }
@@ -29,18 +33,17 @@ struct PertNetworkView: View {
     }
 
     var body: some View {
-        let primaryInk = Theme.inkPrimary(for: colorScheme)
-        let secondaryInk = Theme.inkSecondary(for: colorScheme)
+        let p = palette
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Réseau de tâches (PERT)")
                         .font(.title2.bold())
-                        .foregroundStyle(primaryInk)
+                        .foregroundStyle(p.textPrimary)
                     Text("\(displayedTasks.count) nœud(s) · \(project.dependencies.count) lien(s)")
                         .font(.caption)
-                        .foregroundStyle(secondaryInk)
+                        .foregroundStyle(p.textSecondary)
                 }
 
                 Spacer()
@@ -51,12 +54,12 @@ struct PertNetworkView: View {
                 Button("Zoom −") {
                     zoomScale = max(0.75, zoomScale - 0.15)
                 }
-                .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
+                .buttonStyle(.bordered)
 
                 Button("Zoom +") {
                     zoomScale = min(1.5, zoomScale + 0.15)
                 }
-                .buttonStyle(LiquidGlassPillButtonStyle(isActive: true))
+                .buttonStyle(.borderedProminent)
             }
 
             if displayedTasks.isEmpty {
@@ -80,32 +83,32 @@ struct PertNetworkView: View {
                                 HStack(spacing: 6) {
                                     Text(task.outlineNumber.isEmpty ? "Tâche" : task.outlineNumber)
                                         .font(.caption.bold())
-                                        .foregroundStyle(secondaryInk)
+                                        .foregroundStyle(p.textSecondary)
 
                                     if task.isMilestone {
-                                        badge("JALON", tint: Theme.accentBlue)
+                                        badge("JALON", tint: p.accentBlue)
                                     }
 
                                     Spacer()
 
                                     if task.isCritical {
-                                        badge("CRITIQUE", tint: Theme.criticalRed)
+                                        badge("CRITIQUE", tint: p.criticalRed)
                                     }
                                 }
 
                                 Text(task.name)
                                     .font(.headline)
-                                    .foregroundStyle(primaryInk)
+                                    .foregroundStyle(p.textPrimary)
                                     .lineLimit(2)
 
                                 HStack {
                                     Text("Durée : \(task.durationDays) j")
                                     Spacer()
                                     Text("Marge : \(task.totalSlackDays) j")
-                                        .foregroundStyle(task.isCritical ? Theme.criticalRed : secondaryInk)
+                                        .foregroundStyle(task.isCritical ? p.criticalRed : p.textSecondary)
                                 }
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(secondaryInk)
+                                .foregroundStyle(p.textSecondary)
 
                                 HStack {
                                     Text("Avancement : \(Int(task.percentComplete.rounded())) %")
@@ -115,17 +118,17 @@ struct PertNetworkView: View {
                                     }
                                 }
                                 .font(.caption2)
-                                .foregroundStyle(secondaryInk)
+                                .foregroundStyle(p.textSecondary)
                             }
                             .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Theme.innerCardTint(for: colorScheme))
+                            .background(p.elevatedBg)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .stroke(
                                         isSelected
-                                            ? Theme.accentBlue
-                                            : (task.isCritical ? Theme.criticalRed.opacity(0.75) : Color.clear),
+                                            ? p.accentBlue
+                                            : (task.isCritical ? p.criticalRed.opacity(0.75) : Color.clear),
                                         lineWidth: isSelected ? 2 : 1
                                     )
                             )

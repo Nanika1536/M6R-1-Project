@@ -10,6 +10,10 @@ struct DashboardReportView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
+    private var palette: M6Palette {
+        M6Palette.current(scheme: colorScheme)
+    }
+
     private var metrics: EarnedValueMetrics {
         EarnedValueEngine.compute(project: project, asOf: Date())
     }
@@ -29,8 +33,7 @@ struct DashboardReportView: View {
     }
 
     var body: some View {
-        let primaryInk = Theme.inkPrimary(for: colorScheme)
-        let secondaryInk = Theme.inkSecondary(for: colorScheme)
+        let p = palette
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -38,10 +41,10 @@ struct DashboardReportView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Tableau de bord & valeur acquise")
                             .font(.title2.bold())
-                            .foregroundStyle(primaryInk)
+                            .foregroundStyle(p.textPrimary)
                         Text("\(project.title) · Devise : \(project.currencyCode)")
                             .font(.subheadline)
-                            .foregroundStyle(secondaryInk)
+                            .foregroundStyle(p.textSecondary)
                     }
                     Spacer()
                 }
@@ -57,25 +60,25 @@ struct DashboardReportView: View {
                     kpiCard(
                         title: "CPI (coûts)",
                         value: String(format: "%.2f", metrics.cpi),
-                        tint: metrics.cpi >= 1.0 ? Theme.accentBlue : Theme.criticalRed
+                        tint: metrics.cpi >= 1.0 ? p.accentBlue : p.criticalRed
                     )
                     kpiCard(
                         title: "SPI (délais)",
                         value: String(format: "%.2f", metrics.spi),
-                        tint: metrics.spi >= 1.0 ? Theme.accentBlue : Theme.criticalRed
+                        tint: metrics.spi >= 1.0 ? p.accentBlue : p.criticalRed
                     )
                     kpiCard(title: "Estimation finale (EAC)", value: formatAmount(metrics.estimateAtCompletion))
                     kpiCard(
                         title: "Écart final (VAC)",
                         value: formatAmount(metrics.varianceAtCompletion),
-                        tint: metrics.varianceAtCompletion >= 0 ? primaryInk : Theme.criticalRed
+                        tint: metrics.varianceAtCompletion >= 0 ? p.textPrimary : p.criticalRed
                     )
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Synthèse du planning")
                         .font(.headline)
-                        .foregroundStyle(primaryInk)
+                        .foregroundStyle(p.textPrimary)
 
                     HStack(spacing: 20) {
                         statItem(label: "Tâches totales", value: "\(project.tasks.count)")
@@ -87,7 +90,7 @@ struct DashboardReportView: View {
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.innerCardTint(for: colorScheme))
+                .background(p.elevatedBg)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .padding(20)
@@ -103,31 +106,32 @@ struct DashboardReportView: View {
     }
 
     private func kpiCard(title: String, value: String, tint: Color? = nil) -> some View {
-        let primaryInk = Theme.inkPrimary(for: colorScheme)
-        let secondaryInk = Theme.inkSecondary(for: colorScheme)
+        let p = palette
 
         return VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.caption)
-                .foregroundStyle(secondaryInk)
+                .foregroundStyle(p.textSecondary)
             Text(value)
                 .font(.title3.bold().monospacedDigit())
-                .foregroundStyle(tint ?? primaryInk)
+                .foregroundStyle(tint ?? p.textPrimary)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.innerCardTint(for: colorScheme))
+        .background(p.elevatedBg)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func statItem(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let p = palette
+
+        return VStack(alignment: .leading, spacing: 2) {
             Text(value)
                 .font(.headline.monospacedDigit())
-                .foregroundStyle(Theme.inkPrimary(for: colorScheme))
+                .foregroundStyle(p.textPrimary)
             Text(label)
                 .font(.caption)
-                .foregroundStyle(Theme.inkSecondary(for: colorScheme))
+                .foregroundStyle(p.textSecondary)
         }
     }
 }

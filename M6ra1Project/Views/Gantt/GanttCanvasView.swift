@@ -33,6 +33,7 @@ struct GanttCanvasView: View {
         let totalWidth = CGFloat(totalDays) * dayWidth
         let totalHeight = headerHeight + CGFloat(tasks.count) * rowHeight
 
+        let palette = M6Palette.current(scheme: colorScheme)
         let primaryInk = Theme.inkPrimary(for: colorScheme)
         let secondaryInk = Theme.inkSecondary(for: colorScheme)
         let gridMajorColor = colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.14)
@@ -40,6 +41,7 @@ struct GanttCanvasView: View {
         let rowLineColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
         let headerLineColor = colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.14)
         let linkColor = colorScheme == .dark ? Color.white.opacity(0.45) : Color.black.opacity(0.40)
+        let milestoneColor = Color.purple
 
         ZStack(alignment: .topLeading) {
             Canvas { context, size in
@@ -89,7 +91,10 @@ struct GanttCanvasView: View {
 
                     if task.id == selectedTaskID {
                         let highlight = CGRect(x: 0, y: yTop, width: totalWidth, height: rowHeight)
-                        context.fill(Path(highlight), with: .color(Theme.accentBlue.opacity(colorScheme == .dark ? 0.16 : 0.08)))
+                        context.fill(
+                            Path(highlight),
+                            with: .color(palette.accentBlue.opacity(colorScheme == .dark ? 0.16 : 0.08))
+                        )
                     }
 
                     let startOffset = max(0, calendar.dateComponents([.day], from: originDate, to: task.startDate).day ?? 0)
@@ -111,7 +116,7 @@ struct GanttCanvasView: View {
                         diamond.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
                         diamond.closeSubpath()
 
-                        context.fill(diamond, with: .color(Theme.milestonePurple))
+                        context.fill(diamond, with: .color(milestoneColor))
                         rectByTaskID[task.id] = rect
                     } else {
                         let durationDays = max(
@@ -124,7 +129,7 @@ struct GanttCanvasView: View {
 
                         let color: Color = task.isSummary
                             ? primaryInk
-                            : (task.isCritical ? Theme.criticalRed : Theme.slackBlue)
+                            : (task.isCritical ? palette.criticalRed : palette.accentBlue)
 
                         context.fill(
                             Path(roundedRect: rect, cornerRadius: task.isSummary ? 3 : 6),

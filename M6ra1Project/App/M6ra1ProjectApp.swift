@@ -12,11 +12,22 @@ import UniformTypeIdentifiers
 struct M6ra1ProjectApp: App {
     @AppStorage("colorSchemePref") private var colorSchemePrefRaw: String = ColorSchemePreference.system.rawValue
 
+    @State private var selectedTab: RibbonTab = .tache
     @State private var route: AppRoute = .gantt
+    @State private var searchText: String = ""
+    @State private var zoomPercent: Double = 100
+    @State private var autoScheduleEnabled: Bool = true
+
     @State private var showCommandPalette = false
+    @State private var showProjectInfoModal = false
+    @State private var showTaskInfoModal = false
+    @State private var showAssignResourcesModal = false
+    @State private var showWorkTimeModal = false
+
     @State private var project: ProjectModel? = nil
     @State private var currencyCode: String = "MGA"
     @State private var selectedTaskID: UUID?
+    @State private var selectedResourceIDs: Set<UUID> = []
     @State private var alertMessage: String?
     @State private var undoStore = UndoHistoryStore(maxDepth: 30)
 
@@ -27,21 +38,31 @@ struct M6ra1ProjectApp: App {
         )
     }
 
-    private var currencyBinding: Binding<String> {
-        Binding(
-            get: { project?.currencyCode ?? currencyCode },
-            set: { newValue in
-                currencyCode = newValue
-                project?.currencyCode = newValue
-            }
-        )
-    }
-
     private var activeProjectBinding: Binding<ProjectModel>? {
         guard project != nil else { return nil }
         return Binding(
             get: { project! },
             set: { project = $0 }
+        )
+    }
+
+    private var selectedTaskBinding: Binding<TaskItem>? {
+        guard let selectedID = selectedTaskID,
+              project != nil,
+              project!.tasks.contains(where: { $0.id == selectedID }) else {
+            return nil
+        }
+        return Binding(
+            get: {
+                project?.tasks.first(where: { $0.id == selectedID })
+                    ?? TaskItem(outlineNumber: "1", level: 1, name: "Tâche", durationDays: 1)
+            },
+            set: { updated in
+                guard var current = project,
+                      let idx = current.tasks.firstIndex(where: { $0.id == selectedID }) else { return }
+                current.tasks[idx] = updated
+                project = current
+            }
         )
     }
 
@@ -54,17 +75,57 @@ struct M6ra1ProjectApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootShellView(
-                route: $route,
-                showCommandPalette: $showCommandPalette,
-                colorSchemePreference: colorSchemePreference,
-                currencyCode: currencyBinding,
+            M6RootShellView(
+                selectedTab: $selectedTab,
+                selectedRoute: $route,
+                searchText: $searchText,
+                zoomPercent: $zoomPercent,
                 projectTitle: project?.title ?? "Aucun projet ouvert",
-                hasActiveProject: project != nil,
-                onToolbarAction: handleAction,
-                onStartupAction: handleStartupAction
+                autoScheduleEnabled: autoScheduleEnabled,
+                hasOpenProject: project != nil,
+                onOpenProjectInfo: {
+                    if project != nil { showProjectInfoModal = true }
+                },
+                onOpenWorkTime: {
+                    showWorkTimeModal = true
+                },
+                onOpenAssign: {
+                    guard let current = project else { return }
+                    if let selectedID = selectedTaskID {
+                        selectedResourceIDs = Set(
+                            current.assignments.filter { $0.taskId == selectedID }.map(\.resourceId)
+                        )
+                    } else {
+                        selectedResourceIDs = []
+                    }
+                    showAssignResourcesModal = true
+                },
+                onExportPDF: { handleAction("Exporter PDF") },
+                onExportCSV: { handleAction("Exporter Excel") },
+                onAutoSchedule: { handleAction("Planif. auto") },
+                onAddTask: { handleAction("+ Tâche") },
+                onAddSubtask: { handleAction("+ Sous-tâche") },
+                onAddMilestone: { handleAction("+ Jalon") },
+                onDeleteTask: { handleAction("Supprimer tâche") },
+                onLinkTasks: { handleAction("Lier") },
+                onAddResource: { handleAction("+ Ressource") },
+                onLevelAll: { handleAction("Niveler tout") },
+                onOpenTaskInfo: {
+                    if selectedTaskBinding != nil {
+                        showTaskInfoModal = true
+                    } else if project != nil {
+                        showProjectInfoModal = true
+                    }
+                },
+                onOpenPlanner: {
+                    route = .equipe
+                }
             ) {
-                AnyView(currentView)
+                if project != nil {
+                    currentView
+                } else {
+                    startupChoiceView
+                }
             }
             .frame(minWidth: 1080, minHeight: 680)
             .preferredColorScheme(colorSchemePreference.wrappedValue.colorScheme)
@@ -72,6 +133,27 @@ struct M6ra1ProjectApp: App {
                 CommandPaletteView(isPresented: $showCommandPalette) { command in
                     handleAction(command)
                 }
+            }
+            .sheet(isPresented: $showProjectInfoModal) {
+                if let projBinding = activeProjectBinding {
+                    ProjectInfoModalView(project: projBinding)
+                }
+            }
+            .sheet(isPresented: $showTaskInfoModal) {
+                if let taskBinding = selectedTaskBinding {
+                    TaskInfoModalView(task: taskBinding)
+                }
+            }
+            .sheet(isPresented: $showAssignResourcesModal) {
+                if let current = project {
+                    AssignResourcesModalView(
+                        resources: current.resources,
+                        selectedIDs: $selectedResourceIDs
+                    )
+                }
+            }
+            .sheet(isPresented: $showWorkTimeModal) {
+                WorkTimeModalView()
             }
             .alert("M6ra1Project", isPresented: alertBinding) {
                 Button("OK", role: .cancel) { alertMessage = nil }
@@ -81,6 +163,12 @@ struct M6ra1ProjectApp: App {
         }
         .commands {
             CommandMenu("M6ra1Project") {
+                Button("Nouveau projet") { createNewProject() }
+                Button("Ouvrir un projet…") { openProjectPanel() }
+                Button("Charger l'exemple Alpha") { loadSampleProject() }
+
+                Divider()
+
                 Button("Palette de commandes") {
                     showCommandPalette = true
                 }
@@ -105,6 +193,22 @@ struct M6ra1ProjectApp: App {
                 }
                 .disabled(project == nil)
 
+                Button("Supprimer la tâche sélectionnée") {
+                    handleAction("Supprimer tâche")
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(selectedTaskBinding == nil)
+
+                Button("Informations sur le projet…") {
+                    showProjectInfoModal = true
+                }
+                .disabled(project == nil)
+
+                Button("Informations sur la tâche…") {
+                    showTaskInfoModal = true
+                }
+                .disabled(selectedTaskBinding == nil)
+
                 Button("Planification auto") {
                     handleAction("Planif. auto")
                 }
@@ -118,8 +222,45 @@ struct M6ra1ProjectApp: App {
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(project == nil)
+
+                Button("Exporter Excel (.csv)") {
+                    handleAction("Exporter Excel")
+                }
+                .disabled(project == nil)
             }
         }
+    }
+
+    private var startupChoiceView: some View {
+        VStack(spacing: 18) {
+            Text("Bienvenue dans M6ra1Project")
+                .font(.title2.bold())
+
+            Text("Choisis comment démarrer : créer un nouveau projet, ouvrir un fichier MSPDI/JSON ou charger l'exemple Alpha.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 460)
+
+            HStack(spacing: 12) {
+                Button("Nouveau projet") {
+                    createNewProject()
+                }
+                .buttonStyle(LiquidGlassPillButtonStyle(isActive: true))
+
+                Button("Ouvrir un projet existant…") {
+                    openProjectPanel()
+                }
+                .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
+
+                Button("Charger l'exemple Alpha") {
+                    loadSampleProject()
+                }
+                .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
+            }
+        }
+        .padding(32)
+        .floatingCard(radius: 20, elevated: true)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
@@ -129,7 +270,15 @@ struct M6ra1ProjectApp: App {
             switch route {
             case .gantt:
                 GanttWorkspaceView(project: projectBinding, selectedTaskID: $selectedTaskID)
-            case .resources:
+            case .reseau:
+                PertNetworkView(project: currentProject, selectedTaskID: $selectedTaskID)
+            case .calendrier:
+                ProjectCalendarView(project: projectBinding, selectedTaskID: $selectedTaskID)
+            case .chronologie:
+                TimelineMockupView(project: currentProject)
+            case .equipe:
+                TeamPlannerView(project: projectBinding, selectedTaskID: $selectedTaskID)
+            case .ressources:
                 let matrix = ResourceAllocationMapper.makeMatrix(project: currentProject)
                 ResourceMatrixView(
                     rows: matrix.rows,
@@ -137,47 +286,61 @@ struct M6ra1ProjectApp: App {
                 ) { resourceID in
                     selectedTaskID = currentProject.assignments.first(where: { $0.resourceId == resourceID })?.taskId
                 }
-            case .pert:
-                PertNetworkView(project: currentProject, selectedTaskID: $selectedTaskID)
-            case .reports:
+            case .utilisation:
+                ResourceUsageMockupView(resources: currentProject.resources)
+            case .couts:
+                CostSheetMockupView(project: currentProject)
+            case .suivi:
+                TrackingSheetMockupView(tasks: currentProject.tasks)
+            case .rapports, .tableaux:
                 DashboardReportView(project: currentProject)
+            case .parametres:
+                Form {
+                    Picker("Apparence", selection: colorSchemePreference) {
+                        ForEach(ColorSchemePreference.allCases) { pref in
+                            Text(pref.rawValue).tag(pref)
+                        }
+                    }
+                    Picker("Devise par défaut", selection: $currencyCode) {
+                        ForEach(CurrencyCatalog.all) { c in
+                            Text("\(c.code) — \(c.name)").tag(c.code)
+                        }
+                    }
+                    Toggle("Planification automatique", isOn: $autoScheduleEnabled)
+                }
+                .padding(20)
             }
         } else {
             EmptyView()
         }
     }
 
-    private func handleStartupAction(_ action: StartupAction) {
-        switch action {
-        case .newProject:
-            undoStore.clear()
-            var newProj = ProjectModel(
-                title: "Nouveau projet",
-                startDate: Date(),
-                tasks: [],
-                dependencies: [],
-                resources: [],
-                assignments: [],
-                currencyCode: currencyCode,
-                exchangeRateToBase: 1.0
-            )
-            ScheduleEngine.recalculate(project: &newProj)
-            project = newProj
-            selectedTaskID = nil
-            route = .gantt
+    private func createNewProject() {
+        undoStore.clear()
+        var newProj = ProjectModel(
+            title: "Nouveau projet",
+            startDate: Date(),
+            tasks: [],
+            dependencies: [],
+            resources: [],
+            assignments: [],
+            currencyCode: currencyCode,
+            exchangeRateToBase: 1.0
+        )
+        ScheduleEngine.recalculate(project: &newProj)
+        project = newProj
+        selectedTaskID = nil
+        route = .gantt
+    }
 
-        case .openProject:
-            openProjectPanel()
-
-        case .loadSampleProject:
-            undoStore.clear()
-            var sample = SampleProjectFactory.makeProjectAlpha()
-            sample.currencyCode = currencyCode
-            ScheduleEngine.recalculate(project: &sample)
-            project = sample
-            selectedTaskID = sample.tasks.first?.id
-            route = .gantt
-        }
+    private func loadSampleProject() {
+        undoStore.clear()
+        var sample = SampleProjectFactory.makeProjectAlpha()
+        sample.currencyCode = currencyCode
+        ScheduleEngine.recalculate(project: &sample)
+        project = sample
+        selectedTaskID = sample.tasks.first?.id
+        route = .gantt
     }
 
     private func openProjectPanel() {
@@ -224,6 +387,27 @@ struct M6ra1ProjectApp: App {
             selectedTaskID = task.id
             recalculateAndCommit(&current)
 
+        case "+ Sous-tâche":
+            undoStore.push(current)
+            let anchorIdx = selectedTaskID.flatMap { id in current.tasks.firstIndex(where: { $0.id == id }) }
+            let parentLevel = anchorIdx.map { current.tasks[$0].level } ?? 0
+            let nextIndex = current.tasks.count + 1
+            let subtask = TaskItem(
+                outlineNumber: "\(nextIndex)",
+                level: parentLevel + 1,
+                name: "Nouvelle sous-tâche",
+                durationDays: 2
+            )
+            if let anchorIdx {
+                current.tasks[anchorIdx].isSummary = true
+                current.tasks.insert(subtask, at: anchorIdx + 1)
+            } else {
+                current.tasks.append(subtask)
+            }
+            refreshOutlineNumbers(&current)
+            selectedTaskID = subtask.id
+            recalculateAndCommit(&current)
+
         case "+ Jalon":
             undoStore.push(current)
             let nextIndex = current.tasks.count + 1
@@ -236,6 +420,35 @@ struct M6ra1ProjectApp: App {
             current.tasks.append(milestone)
             selectedTaskID = milestone.id
             recalculateAndCommit(&current)
+
+        case "Supprimer tâche":
+            guard let selectedID = selectedTaskID,
+                  let idx = current.tasks.firstIndex(where: { $0.id == selectedID }) else {
+                alertMessage = "Sélectionne d'abord une tâche à supprimer."
+                return
+            }
+            undoStore.push(current)
+            let removed = current.tasks.remove(at: idx)
+            current.dependencies.removeAll { $0.predecessorId == selectedID || $0.successorId == selectedID }
+            current.assignments.removeAll { $0.taskId == selectedID }
+            refreshOutlineNumbers(&current)
+            selectedTaskID = current.tasks.indices.contains(idx)
+                ? current.tasks[idx].id
+                : current.tasks.last?.id
+            recalculateAndCommit(&current)
+            alertMessage = "Tâche supprimée : \(removed.name)."
+
+        case "+ Ressource":
+            undoStore.push(current)
+            let index = current.resources.count + 1
+            let resource = ResourceItem(
+                name: "Ressource \(index)",
+                kind: .work,
+                hourlyRate: 0
+            )
+            current.resources.append(resource)
+            project = current
+            alertMessage = "Ressource ajoutée : \(resource.name)."
 
         case "Lier":
             guard let selectedID = selectedTaskID,
@@ -274,7 +487,7 @@ struct M6ra1ProjectApp: App {
             refreshOutlineNumbers(&current)
             recalculateAndCommit(&current)
 
-        case "Planif. auto":
+        case "Planif. auto", "Niveler tout":
             undoStore.push(current)
             recalculateAndCommit(&current)
 
@@ -308,11 +521,12 @@ struct M6ra1ProjectApp: App {
             }
 
         case "Exporter Excel":
+            let metrics = EarnedValueEngine.compute(project: current, asOf: Date())
             saveExportPanel(
                 defaultName: "\(current.title).csv",
-                allowedTypes: [.commaSeparatedText, .spreadsheet]
+                allowedTypes: [.commaSeparatedText]
             ) { url in
-                let data = try CSVExcelExporter.exportTasksCSVData(project: current, separator: ";")
+                let data = try CSVExcelExporter.exportTasksCSVData(project: current, metrics: metrics, separator: ";")
                 try data.write(to: url)
             }
 

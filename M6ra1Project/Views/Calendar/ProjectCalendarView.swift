@@ -15,6 +15,10 @@ struct ProjectCalendarView: View {
 
     private let calendar = Calendar.current
 
+    private var palette: M6Palette {
+        M6Palette.current(scheme: colorScheme)
+    }
+
     private var filteredTasks: [TaskItem] {
         onlyCritical ? project.tasks.filter(\.isCritical) : project.tasks
     }
@@ -127,12 +131,13 @@ struct ProjectCalendarView: View {
         let dayTasks = tasksActive(on: date)
         let isToday = calendar.isDateInToday(date)
         let dayNumber = calendar.component(.day, from: date)
+        let p = palette
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("\(dayNumber)")
                     .font(.caption.bold().monospacedDigit())
-                    .foregroundStyle(isToday ? Theme.accentBlue : primaryInk)
+                    .foregroundStyle(isToday ? p.accentBlue : primaryInk)
                 Spacer()
                 if !dayTasks.isEmpty {
                     Text("\(dayTasks.count)")
@@ -150,11 +155,11 @@ struct ProjectCalendarView: View {
                     .padding(.vertical, 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        (task.isCritical ? Theme.criticalRed : Theme.accentBlue)
+                        (task.isCritical ? p.criticalRed : p.accentBlue)
                             .opacity(isSelected ? 0.35 : 0.16),
                         in: RoundedRectangle(cornerRadius: 4, style: .continuous)
                     )
-                    .foregroundStyle(task.isCritical ? Theme.criticalRed : primaryInk)
+                    .foregroundStyle(task.isCritical ? p.criticalRed : primaryInk)
                     .onTapGesture {
                         selectedTaskID = task.id
                     }
@@ -173,7 +178,7 @@ struct ProjectCalendarView: View {
         .background(Theme.innerCardTint(for: colorScheme))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isToday ? Theme.accentBlue : Color.clear, lineWidth: 1.5)
+                .stroke(isToday ? p.accentBlue : Color.clear, lineWidth: 1.5)
         )
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }

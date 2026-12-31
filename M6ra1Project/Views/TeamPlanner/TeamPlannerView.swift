@@ -13,6 +13,10 @@ struct TeamPlannerView: View {
     @State private var searchText: String = ""
     @State private var showUnassignedOnly: Bool = false
 
+    private var palette: M6Palette {
+        M6Palette.current(scheme: colorScheme)
+    }
+
     private var filteredResources: [ResourceItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return project.resources.filter { res in
@@ -31,6 +35,7 @@ struct TeamPlannerView: View {
     var body: some View {
         let primaryInk = Theme.inkPrimary(for: colorScheme)
         let secondaryInk = Theme.inkSecondary(for: colorScheme)
+        let p = palette
 
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -62,11 +67,11 @@ struct TeamPlannerView: View {
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(unassignedTasks) { task in
+                            ForEach(unassignedTasks, id: \.id) { task in
                                 let isSelected = task.id == selectedTaskID
                                 HStack(spacing: 6) {
                                     Circle()
-                                        .fill(task.isCritical ? Theme.criticalRed : Theme.accentBlue)
+                                        .fill(task.isCritical ? p.criticalRed : p.accentBlue)
                                         .frame(width: 7, height: 7)
                                     Text(task.name)
                                         .font(.caption.weight(.medium))
@@ -80,7 +85,7 @@ struct TeamPlannerView: View {
                                 .background(Theme.innerCardTint(for: colorScheme))
                                 .overlay(
                                     Capsule()
-                                        .stroke(isSelected ? Theme.accentBlue : Color.clear, lineWidth: 1.5)
+                                        .stroke(isSelected ? p.accentBlue : Color.clear, lineWidth: 1.5)
                                 )
                                 .clipShape(Capsule())
                                 .onTapGesture {
@@ -96,7 +101,7 @@ struct TeamPlannerView: View {
             ScrollView {
                 LazyVStack(spacing: 10) {
                     ForEach(filteredResources) { resource in
-                        resourceLane(for: resource, primaryInk: primaryInk, secondaryInk: secondaryInk)
+                        resourceLane(for: resource, primaryInk: primaryInk, secondaryInk: secondaryInk, palette: p)
                     }
                 }
             }
@@ -107,7 +112,8 @@ struct TeamPlannerView: View {
     private func resourceLane(
         for resource: ResourceItem,
         primaryInk: Color,
-        secondaryInk: Color
+        secondaryInk: Color,
+        palette p: M6Palette
     ) -> some View {
         let assignments = project.assignments.filter { $0.resourceId == resource.id }
         let totalUnitsPercent = assignments.reduce(0.0) { acc, assign in
@@ -133,10 +139,10 @@ struct TeamPlannerView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(
-                        (isOverloaded ? Theme.criticalRed : Theme.accentBlue).opacity(0.16),
+                        (isOverloaded ? p.criticalRed : p.accentBlue).opacity(0.16),
                         in: Capsule()
                     )
-                    .foregroundStyle(isOverloaded ? Theme.criticalRed : Theme.accentBlue)
+                    .foregroundStyle(isOverloaded ? p.criticalRed : p.accentBlue)
             }
 
             if assignments.isEmpty {
@@ -161,12 +167,12 @@ struct TeamPlannerView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(
-                                    (task.isCritical ? Theme.criticalRed : Theme.accentBlue).opacity(0.14),
+                                    (task.isCritical ? p.criticalRed : p.accentBlue).opacity(0.14),
                                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .stroke(isSelected ? Theme.accentBlue : Color.clear, lineWidth: 1.5)
+                                        .stroke(isSelected ? p.accentBlue : Color.clear, lineWidth: 1.5)
                                 )
                                 .onTapGesture {
                                     selectedTaskID = task.id

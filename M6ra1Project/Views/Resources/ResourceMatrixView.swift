@@ -15,6 +15,10 @@ struct ResourceMatrixView: View {
     @State private var searchText: String = ""
     @State private var onlyOverloaded: Bool = false
 
+    private var palette: M6Palette {
+        M6Palette.current(scheme: colorScheme)
+    }
+
     private var filteredRows: [ResourceAllocationRow] {
         rows.filter { row in
             let matchesSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -94,6 +98,7 @@ struct ResourceMatrixView: View {
     private func matrixRow(_ row: ResourceAllocationRow) -> some View {
         let isSelected = selectedRowID == row.id
         let columnCount = max(periodLabels.count, row.loads.count)
+        let p = palette
 
         return HStack(spacing: 0) {
             Button {
@@ -112,8 +117,8 @@ struct ResourceMatrixView: View {
                                 .font(.caption2.bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Theme.overloadRed.opacity(0.18), in: Capsule())
-                                .foregroundStyle(Theme.overloadRed)
+                                .background(p.criticalRed.opacity(0.18), in: Capsule())
+                                .foregroundStyle(p.criticalRed)
                         }
                     }
 
@@ -132,18 +137,19 @@ struct ResourceMatrixView: View {
                 loadCell(load: periodLoad, capacity: row.capacityPercent)
             }
         }
-        .background(isSelected ? Theme.accentBlue.opacity(0.08) : Color.clear)
+        .background(isSelected ? p.accentBlue.opacity(0.08) : Color.clear)
     }
 
     private func loadCell(load: Double, capacity: Double) -> some View {
         let overloaded = load > capacity + 0.0001
+        let p = palette
         let fillColor: Color = overloaded
-            ? Theme.overloadRed.opacity(0.22)
-            : (load > 0 ? Theme.accentBlue.opacity(0.14) : .clear)
+            ? p.criticalRed.opacity(0.22)
+            : (load > 0 ? p.accentBlue.opacity(0.14) : .clear)
 
         return Text(load > 0 ? "\(Int(load.rounded()))%" : "—")
             .font(.caption.monospacedDigit().weight(overloaded ? .semibold : .regular))
-            .foregroundStyle(overloaded ? Theme.overloadRed : Theme.inkPrimary(for: colorScheme))
+            .foregroundStyle(overloaded ? p.criticalRed : Theme.inkPrimary(for: colorScheme))
             .frame(width: 76, height: 34)
             .background(fillColor)
     }
