@@ -2,7 +2,7 @@
 //  M6ra1ProjectApp.swift
 //  M6ra1Project
 //
-//  Created by M6RA1 on 31/12/2026.
+//  Created by M6RA1 on 22/12/2026.
 //
 import SwiftUI
 import AppKit
@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 
 @main
 struct M6ra1ProjectApp: App {
+    @NSApplicationDelegateAdaptor(AppTerminationDelegate.self) private var appDelegate
     @AppStorage("colorSchemePref") private var colorSchemePrefRaw: String = ColorSchemePreference.system.rawValue
 
     @State private var selectedTab: RibbonTab = .tache
@@ -22,6 +23,7 @@ struct M6ra1ProjectApp: App {
     @State private var showNewProjectSheet = false
     @State private var draftProjectTitle: String = "Nouveau projet"
     @State private var draftProjectStartDate: Date = Date()
+    @State private var draftProjectCurrency: String = "MGA"
 
     @State private var showProjectInfoModal = false
     @State private var showTaskInfoModal = false
@@ -171,6 +173,23 @@ struct M6ra1ProjectApp: App {
                     startupChoiceView
                 }
             }
+            .background(
+                WindowCloseGuard(
+                    hasUnsavedChanges: hasUnsavedChanges && project != nil,
+                    projectTitle: project?.title ?? "Projet",
+                    onSave: { saveProject(forceSaveAs: false) },
+                    onDiscard: { hasUnsavedChanges = false }
+                )
+            )
+            .onAppear {
+                configureTerminationDelegate()
+            }
+            .onChange(of: hasUnsavedChanges) { _, _ in
+                configureTerminationDelegate()
+            }
+            .onChange(of: project?.title) { _, _ in
+                configureTerminationDelegate()
+            }
             .onChange(of: route) { _, newRoute in
                 syncRibbonTab(for: newRoute)
             }
@@ -255,7 +274,6 @@ struct M6ra1ProjectApp: App {
             CommandMenu("M6ra1Project") {
                 Button("Nouveau projet") { confirmDiscardIfNeeded { presentNewProjectSheet() } }
                 Button("Ouvrir un projet…") { confirmDiscardIfNeeded { openProjectPanel() } }
-                Button("Charger l'exemple Alpha") { confirmDiscardIfNeeded { loadSampleProject() } }
 
                 Divider()
 
@@ -349,6 +367,15 @@ struct M6ra1ProjectApp: App {
         }
     }
 
+    private func configureTerminationDelegate() {
+        let isDirty = hasUnsavedChanges && project != nil
+        let title = project?.title ?? "Projet"
+        appDelegate.hasUnsavedChangesProvider = { isDirty }
+        appDelegate.projectTitleProvider = { title }
+        appDelegate.saveAction = { saveProject(forceSaveAs: false) }
+        appDelegate.discardAction = { hasUnsavedChanges = false }
+    }
+
     private var newProjectDialog: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Nouveau projet")
@@ -361,6 +388,11 @@ struct M6ra1ProjectApp: App {
                     selection: $draftProjectStartDate,
                     displayedComponents: [.date]
                 )
+                Picker("Devise", selection: $draftProjectCurrency) {
+                    ForEach(CurrencyCatalog.all) { c in
+                        Text("\(c.code) — \(c.name)").tag(c.code)
+                    }
+                }
             }
             .formStyle(.grouped)
 
@@ -370,14 +402,18 @@ struct M6ra1ProjectApp: App {
                     showNewProjectSheet = false
                 }
                 Button("Créer") {
-                    createNewProject(title: draftProjectTitle, startDate: draftProjectStartDate)
+                    createNewProject(
+                        title: draftProjectTitle,
+                        startDate: draftProjectStartDate,
+                        currency: draftProjectCurrency
+                    )
                     showNewProjectSheet = false
                 }
                 .buttonStyle(.borderedProminent)
             }
         }
         .padding(22)
-        .frame(width: 420, height: 250)
+        .frame(width: 440, height: 305)
     }
 
     private var startupChoiceView: some View {
@@ -385,7 +421,7 @@ struct M6ra1ProjectApp: App {
             Text("Bienvenue dans M6ra1Project")
                 .font(.title2.bold())
 
-            Text("Choisis comment démarrer : créer un nouveau projet avec sa date de début, ouvrir un fichier MSPDI/JSON ou charger l'exemple Alpha.")
+            Text("Choisis comment démarrer : créer un nouveau projet (date de début et devise) ou ouvrir un fichier projet existant.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 480)
@@ -396,13 +432,8 @@ struct M6ra1ProjectApp: App {
                 }
                 .buttonStyle(LiquidGlassPillButtonStyle(isActive: true))
 
-                Button("Ouvrir un projet existant…") {
+                Button("Ouvrir un projet…") {
                     confirmDiscardIfNeeded { openProjectPanel() }
-                }
-                .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
-
-                Button("Charger l'exemple Alpha") {
-                    confirmDiscardIfNeeded { loadSampleProject() }
                 }
                 .buttonStyle(LiquidGlassPillButtonStyle(isActive: false))
             }
@@ -421,7 +452,7 @@ struct M6ra1ProjectApp: App {
                 GanttWorkspaceView(project: projectBinding, selectedTaskID: $selectedTaskID)
             case .reseau:
                 PertNetworkView(
-                    project: currentProject,
+                    project: projectBinding,
                     selectedTaskID: $selectedTaskID,
                     zoomPercent: $zoomPercent
                 )
@@ -486,6 +517,9 @@ struct M6ra1ProjectApp: App {
     private func presentNewProjectSheet() {
         draftProjectTitle = "Nouveau projet"
         draftProjectStartDate = Calendar.current.startOfDay(for: Date())
+        draftProjectCurrency = CurrencyCatalog.all.contains(where: { $0.code == currencyCode })
+            ? currencyCode
+            : "MGA"
         showNewProjectSheet = true
     }
 
@@ -509,10 +543,11 @@ struct M6ra1ProjectApp: App {
         showUnsavedDialog = true
     }
 
-    private func createNewProject(title: String, startDate: Date) {
+    private func createNewProject(title: String, startDate: Date, currency: String) {
         undoStore.clear()
         currentProjectURL = nil
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        currencyCode = currency
         var newProj = ProjectModel(
             title: cleanTitle.isEmpty ? "Nouveau projet" : cleanTitle,
             startDate: Calendar.current.startOfDay(for: startDate),
@@ -520,7 +555,7 @@ struct M6ra1ProjectApp: App {
             dependencies: [],
             resources: [],
             assignments: [],
-            currencyCode: currencyCode,
+            currencyCode: currency,
             exchangeRateToBase: 1.0
         )
         ScheduleEngine.recalculate(project: &newProj)
@@ -528,20 +563,6 @@ struct M6ra1ProjectApp: App {
         hasUnsavedChanges = false
         selectedTaskID = nil
         selectedResourceID = nil
-        route = .gantt
-        selectedTab = .tache
-    }
-
-    private func loadSampleProject() {
-        undoStore.clear()
-        currentProjectURL = nil
-        var sample = SampleProjectFactory.makeProjectAlpha()
-        sample.currencyCode = currencyCode
-        ScheduleEngine.recalculate(project: &sample)
-        project = sample
-        hasUnsavedChanges = false
-        selectedTaskID = sample.tasks.first?.id
-        selectedResourceID = sample.resources.first?.id
         route = .gantt
         selectedTab = .tache
     }
